@@ -1,0 +1,11 @@
+# Game variables whose addresses the runtime needs (written to game_symbols.h)
+RunQueueBits            # one bit per priority level that has a thread ready to run
+InterruptHandlerTable   # the game's interrupt handlers, one per interrupt source
+__VIRetraceHandler      # the game's handler for the video "frame finished" interrupt
+DecrementerExceptionCallback  # runs due OS alarms when the countdown timer hits zero
+Reschedule              # >0 means "scheduler paused" (OSDisableScheduler)
+RunQueueHint            # set when a better thread became ready and a switch is due
+__OSReschedule          # switch to the best ready thread if a switch is due
+OSSuspendThread         # used to park threads the PC version does not need yet
+GXTokenInterruptHandler   # GPU "reached token" interrupt
+GXFinishInterruptHandler  # GPU "draw done" interrupt

@@ -1,0 +1,153 @@
+# Galaxy 2 Recomp: the plain-English guide
+
+This project turns **your own copy** of *Super Mario Galaxy 2* (Wii, USA, game ID **SB4E01**, revision 0) into a program that runs directly on Windows, with no emulator. You don't need to know how to code to follow this guide. Every command you type is shown in a grey box. Copy it exactly.
+
+> **Where things stand (15 December 2026):** the game is **not playable yet, and shows no picture**. It boots the whole Wii operating system, runs 12 of its own threads, reads files from your extracted disc folder, and runs its main loop frame after frame. Drawing the picture is the current stage. See **ROADMAP.md**.
+
+---
+
+## 1. What is actually happening here? (The 2-minute version)
+
+A Wii game is a list of instructions written for the Wii's processor, a **PowerPC** chip called *Broadway*. Your PC's chip (the AMD processor in the ROG Xbox Ally X) speaks a different language, **x86-64**, so it can't read those instructions.
+
+There are two ways around that:
+
+- **Emulation** (what Dolphin does): a program reads the Wii instructions *while you play* and acts them out. This works well, but the PC is always translating on the fly.
+- **Static recompilation** (this project): a tool translates *all* of the game's instructions **once**, ahead of time, into ordinary C++ code. A normal compiler then turns that C++ into a real Windows program.
+
+The translated game still expects a Wii around it: a Wii graphics chip, a Wii disc drive, a Wii Remote. The **runtime** (the `runtime/` folder) is where we build pretend versions of those. It translates "draw this triangle on the Wii's GPU" into "draw this triangle with your PC's graphics card." Most of the remaining work is in that part, and it's also where we can add **16:9 widescreen**, higher resolutions, and Ally X controls.
+
+## 2. What's in this folder
+
+| Folder / file | What it is |
+|---|---|
+| `tools/recomp.py` | **The translator.** Reads the game's code file and writes C++. |
+| `config/SB4E01/` | A map of where each of the game's 50,345 functions begins and ends, with their names. It comes from the open-source *Garigari* project (public-domain CC0 license, see `SOURCE.txt`), and it's what makes this practical. |
+| `runtime/` | The pretend Wii: CPU registers, memory, and (eventually) graphics, audio, and input. |
+| `CMakeLists.txt` | Build instructions that tell the compiler how to assemble everything. |
+| `generated/` | **Empty until you run the translator.** The translated game ends up here. |
+| `ROADMAP.md` | What's done and what's next. |
+| `config/SB4E01/hle.txt` | Game functions replaced with PC versions (in `runtime/`). |
+| `tools/dev_run.py`, `tools/symbolize.py` | Developer helpers: run for a few seconds and show where each game thread is. |
+
+**Important:** nothing from the game is included in this project. The `generated/` folder is made from *your* disc and stays on *your* PC. Never upload it or share it.
+
+## 3. One-time setup on Windows 11 (ROG Xbox Ally X)
+
+You need four free tools. The easiest way to install them is **winget**, the app installer built into Windows 11.
+
+1. Press the **Windows key**, type `terminal`, and open **Terminal**.
+2. Paste these lines one at a time, pressing **Enter** after each. Accept any prompts.
+
+```
+winget install Python.Python.3.12
+winget install Kitware.CMake
+winget install Ninja-build.Ninja
+winget install Git.Git
+```
+
+3. **Install the compiler.** We use **llvm-mingw**, a free C++ compiler for Windows. Microsoft's own compiler chokes on the huge translated files.
+   - Go to the llvm-mingw *Releases* page on GitHub (search "llvm-mingw releases").
+   - Download the file whose name ends in **`-ucrt-x86_64.zip`**.
+   - Unzip it to `C:\llvm-mingw` (rename the folder so the path is exactly that).
+   - Add it to your PATH: press the **Windows key**, type `environment variables`, open **Edit the system environment variables** → **Environment Variables…** → under *User variables* select **Path** → **Edit** → **New** → type `C:\llvm-mingw\bin` → **OK** on every window.
+4. **Close Terminal and open it again** so it notices the new tools. Check that everything is there:
+
+```
+python --version
+cmake --version
+ninja --version
+clang++ --version
+```
+
+Each command should print a version number. If any says "not recognized", redo that tool's install step and reopen Terminal.
+
+## 4. Translate your copy of the game
+
+You already did the Dolphin part. Your extracted game is in `Documents\dolphin gmaes\smg2`, and the file the translator needs is `smg2\sys\main.dol`.
+
+(If you ever need to redo it: in Dolphin, right-click the game → **Properties** → **Filesystem** → right-click the disc → **Extract System Data**.)
+
+In Terminal, go into this project folder. If you saved it in Documents, type:
+
+```
+cd "$HOME\Documents\galaxy2-recomp"
+```
+
+Then run the translator:
+
+```
+python tools\recomp.py "$HOME\Documents\dolphin gmaes\smg2\sys\main.dol" generated\SB4E01
+```
+
+It takes about 10 seconds. You should see:
+
+```
+main.dol OK. 50417 functions in the map.
+Translated 1565995 instructions in 50417 functions into 127 files.
+Every instruction was recognised.
+```
+
+If it says *"This main.dol is not Super Mario Galaxy 2 USA (SB4E01) revision 0"*, the file is from a different version of the game. This project only supports the USA disc.
+
+## 5. Build the program
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++
+ninja -C build
+```
+
+The first time, CMake also downloads SDL3 (the library that makes the window), so you need internet. The second command compiles 127 big files. Expect **3 to 10 minutes** on the Ally X, and plug it in first. When it finishes, the program is `build\galaxy2.exe`.
+
+## 6. Run it (developer test)
+
+```
+build\galaxy2.exe "$HOME\Documents\dolphin gmaes\smg2\sys\main.dol"
+```
+
+Keep the extracted folder exactly as Dolphin made it: the program finds `boot.bin`, `fst.bin` and the `files` folder next to `main.dol` and reads the game's data from there.
+
+**What you'll see right now:** a window (16:9, press **F11** for fullscreen) showing what the game draws, drawn slowly by the CPU for now, plus text in Terminal. The Wii OS banner, messages from the game's threads and disc, then a status line about every 5 seconds:
+
+```
+[status] 300 video frames | GPU: ... bytes, ... draws, ...
+```
+
+If the frame count keeps going up, the game is running. Press **Ctrl + C** to stop it.
+
+**Check the graphics code on its own** (no game needed). This draws a few coloured shapes and saves them as `gx_selftest.bmp`:
+
+```
+build\galaxy2.exe --gx-selftest
+```
+
+**Save pictures from the game:** set this before running, and the frame being sent to the TV is saved as `frame_00300.bmp`, `frame_00600.bmp`, ... about every 5 seconds, in the folder you ran it from. The renderer is still basic (no textures yet), so expect flat-coloured shapes.
+
+```
+$env:G2_SAVE_FRAMES=1
+```
+
+**Extra messages for troubleshooting** (type before the run command, in the same Terminal window):
+
+```
+$env:G2_LOG_DISC=1     # list every file the game reads
+$env:G2_LOG_MMIO=1     # list every hardware register the game touches
+$env:G2_LOG_GX=1       # report unknown graphics commands
+$env:G2_ASPECT="4:3"   # turn the game's widescreen mode off
+$env:G2_NO_WINDOW=1    # run without a window
+```
+
+## 7. Glossary
+
+- **main.dol**: the file on a Wii disc that holds the game's program code (about 7.5 MB). Everything else on the disc is levels, models, music, and so on.
+- **Function**: one small routine in the game, like "make Mario jump" or "load a texture". Galaxy 2 has about 50,000 of them.
+- **Runtime**: our pretend Wii that the translated code runs on.
+- **Paired singles**: a special Wii math feature that does two calculations at once. The translator supports it.
+- **MMIO / hardware registers**: special memory addresses the game reads and writes to control the Wii's chips. Next on the list.
+- **Big-endian**: the Wii stores numbers "backwards" compared with a PC. The runtime flips them automatically.
+
+## 8. Credits & legal
+
+- Function map: [SMGCommunity/Garigari](https://github.com/SMGCommunity/Garigari), CC0-1.0. This project does **not** contribute to Garigari or use its decompiled source; we only use its public-domain address map.
+- Approach inspired by N64Recomp and the Wii/3DS recompilation projects that came before.
+- Not affiliated with Nintendo. You must own the game. No game code or assets are included, and none should ever be committed or shared.

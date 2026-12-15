@@ -1,0 +1,52 @@
+# Game functions that are replaced by hand-written code in runtime/hle.cpp
+# instead of being translated. One name per line; '#' starts a comment.
+#
+# Replacing a function is useful when it only talks to Wii hardware we do not
+# emulate, or when a PC-native version is simpler and faster.
+
+__OSInitAudioSystem     # boots the audio DSP with a self-test handshake; not needed on PC
+
+# IOS (the Wii's second processor): answered directly by runtime/ios.cpp
+IOS_Open
+IOS_OpenAsync
+IOS_Close
+IOS_CloseAsync
+IOS_Read
+IOS_ReadAsync
+IOS_Write
+IOS_WriteAsync
+IOS_Seek
+IOS_SeekAsync
+IOS_Ioctl
+IOS_IoctlAsync
+IOS_Ioctlv
+IOS_IoctlvAsync
+IOS_IoctlvReboot
+
+# Console output: the game's own debug messages (OSReport, printf) go to the PC console
+__write_console
+
+# Threads: each game thread runs on its own PC fiber (runtime/threads.cpp)
+OSSaveContext
+OSLoadContext
+OSInitContext
+
+# Interrupts: queued events are delivered when the game re-enables interrupts (runtime/events.cpp)
+OSDisableInterrupts
+OSEnableInterrupts
+OSRestoreInterrupts
+
+# Wii Remote: "nothing connected" until Ally X controls are added (runtime/hle.cpp)
+WPADInit
+WPADGetStatus
+WPADProbe
+KPADReadEx
+
+# Audio DSP: the game uploads its own mixing program to the DSP. Skipped until
+# the audio milestone mixes sound on the PC instead (runtime/hle.cpp)
+boot__6JASDspFPFPv_v    # JASDsp::boot: DSPInit + upload the mixing program + wait for the DSP
+fn_80592D00             # JASDsp: send a command to the DSP and wait for the reply
+run__14JASAudioThreadFv # the audio thread: parked (asleep) until PC audio mixing exists
+
+# Graphics (temporary until the GPU milestone): the pretend GPU finishes instantly
+# (GXDrawDone is no longer replaced: the GPU command reader raises the real "draw done" interrupt)

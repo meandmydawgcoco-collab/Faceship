@@ -1,0 +1,9 @@
+# Made from your own game disc: never commit or share
+generated/
+*.dol
+*.iso
+*.rvz
+*.wbfs
+# Build output
+build/
+build-*/

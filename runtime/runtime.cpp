@@ -1,0 +1,127 @@
+// runtime.cpp - the parts of the Wii that the translated code calls into.
+//
+// Milestone 1 status: CPU-side helpers are real; hardware (graphics, audio,
+// disc, controllers, threads) is still a stub that reports what was asked.
+#include "ppc.h"
+#include "func_table.h"
+#include <cstdio>
+#include <cstdlib>
+#include <chrono>
+#include <algorithm>
+
+uint8_t* g_phys = nullptr;
+uint8_t  g_lockedCache[0x4000];
+
+static GuestFn find_fn(uint32_t addr) {
+    const FuncEntry* end = g_funcTable + g_funcCount;
+    const FuncEntry* it = std::lower_bound(g_funcTable, end, addr,
+        [](const FuncEntry& e, uint32_t a) { return e.addr < a; });
+    return (it != end && it->addr == addr) ? it->fn : nullptr;
+}
+
+void call_indirect(Ctx* c, uint32_t target) {
+    if (GuestFn f = find_fn(target)) { f(c); return; }
+    std::fprintf(stderr, "[runtime] jump to 0x%08X, which is not the start of a known function\n", target);
+    std::abort();
+}
+
+void unimpl(Ctx*, uint32_t pc, uint32_t ins) {
+    std::fprintf(stderr, "[runtime] unknown instruction 0x%08X at 0x%08X\n", ins, pc);
+    std::abort();
+}
+
+// "sc" is only used as a memory barrier after cache flushes (DCFlushRange, PPCSync): nothing to do.
+void sys_call(Ctx*, uint32_t pc) {
+    static int shown = 0;
+    if (shown < 2) { shown++; std::fprintf(stderr, "[runtime] sc at 0x%08X (barrier, ignored)\n", pc); }
+}
+void rfi_(Ctx*) { std::fprintf(stderr, "[runtime] rfi (ignored)\n"); }
+
+void trap_(Ctx*, uint32_t pc, uint32_t to, uint32_t a, uint32_t b) {
+    int32_t sa = (int32_t)a, sb = (int32_t)b;
+    bool hit = ((to & 16) && sa < sb) || ((to & 8) && sa > sb) || ((to & 4) && a == b) ||
+               ((to & 2) && a < b) || ((to & 1) && a > b);
+    if (hit) { std::fprintf(stderr, "[runtime] trap at 0x%08X\n", pc); std::abort(); }
+}
+
+uint32_t mftb_(Ctx*, int upper) {
+    // Wii time base ticks at 60.75 MHz (bus clock / 4).
+    using namespace std::chrono;
+    static const auto t0 = steady_clock::now();
+    uint64_t ns = (uint64_t)duration_cast<nanoseconds>(steady_clock::now() - t0).count();
+    uint64_t tb = ns * 6075 / 100000;
+    return upper ? (uint32_t)(tb >> 32) : (uint32_t)tb;
+}
+
+void timers_set_decrementer(uint32_t ticks);   // timers.cpp
+void mtspr_hook(Ctx* c, int spr, uint32_t v) {
+    c->spr[spr & 1023] = v;
+    if (spr == 22) timers_set_decrementer(v);       // DEC: the OS alarm timer
+    // TODO (milestone 3): HID2 locked-cache enable, DMA_U/DMA_L transfers (922/923),
+    // WPAR (921) write-gather pipe -> graphics command stream.
+}
+
+void dcbz_(uint32_t ea) { std::memset(M(ea & ~31u), 0, 32); }
+
+uint32_t fctiw_(Ctx*, double v, bool truncate) {
+    if (std::isnan(v)) return 0x80000000u;
+    double r = truncate ? std::trunc(v) : std::nearbyint(v);
+    if (r >  2147483647.0) return 0x7FFFFFFFu;
+    if (r < -2147483648.0) return 0x80000000u;
+    return (uint32_t)(int32_t)r;
+}
+
+// ---------------------------------------------------------------- paired-single quantization
+static double dequant(uint32_t raw, int type, int scale) {
+    double s = std::ldexp(1.0, -scale);
+    switch (type) {
+        case 4: return (uint8_t)raw * s;
+        case 5: return (uint16_t)raw * s;
+        case 6: return (int8_t)raw * s;
+        case 7: return (int16_t)raw * s;
+        default: return u2f(raw);
+    }
+}
+static int qsize(int type) { return type == 4 || type == 6 ? 1 : type == 5 || type == 7 ? 2 : 4; }
+static int sscale(uint32_t v) { return (int)((v & 0x20) ? (int)v - 64 : (int)v); }
+
+void psq_load(Ctx* c, uint32_t ea, int w, int i, PS* out) {
+    uint32_t g = c->gqr[i];
+    int type = (g >> 16) & 7, scale = sscale((g >> 24) & 0x3F), n = qsize(type);
+    auto rd = [&](uint32_t a) -> uint32_t { return n == 1 ? ld8(a) : n == 2 ? ld16(a) : ld32(a); };
+    out->ps0 = dequant(rd(ea), type, scale);
+    out->ps1 = w ? 1.0 : dequant(rd(ea + n), type, scale);
+}
+
+static uint32_t quant(double v, int type, int scale) {
+    double x = v * std::ldexp(1.0, scale);
+    auto clamp = [](double a, double lo, double hi) { return a < lo ? lo : a > hi ? hi : a; };
+    switch (type) {
+        case 4: return (uint32_t)(uint8_t)clamp(x, 0, 255);
+        case 5: return (uint32_t)(uint16_t)clamp(x, 0, 65535);
+        case 6: return (uint32_t)(uint8_t)(int8_t)clamp(x, -128, 127);
+        case 7: return (uint32_t)(uint16_t)(int16_t)clamp(x, -32768, 32767);
+        default: return f2u((float)v);
+    }
+}
+
+void psq_store(Ctx* c, uint32_t ea, int w, int i, const PS* in) {
+    uint32_t g = c->gqr[i];
+    int type = g & 7, scale = sscale((g >> 8) & 0x3F), n = qsize(type);
+    auto wr = [&](uint32_t a, uint32_t v) { if (n == 1) st8(a, (uint8_t)v); else if (n == 2) st16(a, (uint16_t)v); else st32(a, v); };
+    wr(ea, quant(in->ps0, type, scale));
+    if (!w) wr(ea + n, quant(in->ps1, type, scale));
+}
+
+// ---------------------------------------------------------------- tracing (config/SB4E01/trace.txt)
+static thread_local int g_traceDepth = 0;
+void trace_enter(uint32_t addr, const char* name, Ctx* c) {
+    std::fprintf(stderr, "[trace]%*s> %s(%08X, %08X, %08X, %08X) from %08X\n", g_traceDepth * 2, "", name,
+                 c->r[3], c->r[4], c->r[5], c->r[6], c->lr);
+    (void)addr; g_traceDepth++;
+}
+void trace_exit(uint32_t addr, const char* name, Ctx* c) {
+    g_traceDepth--;
+    std::fprintf(stderr, "[trace]%*s< %s = %08X\n", g_traceDepth * 2, "", name, c->r[3]);
+    (void)addr;
+}

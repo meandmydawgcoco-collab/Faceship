@@ -1,0 +1,171 @@
+// gx_fifo.cpp - reads the graphics command stream the game sends to the GPU.
+//
+// The game writes GPU commands, one byte at a time or in bigger pieces, to a
+// special address (the "write-gather pipe", 0xCC008000). Commands are:
+//   0x08 CP register load   0x10 XF (transform unit) load   0x61 BP (pixel unit) load
+//   0x20-0x38 indexed XF loads   0x40 call display list   0x80-0xBF draw primitives
+// This file splits the stream into commands and tracks just enough state to
+// know how long each draw command is. It also handles the "tell me when you
+// get here" tokens and the "draw done" marker, which raise GPU interrupts the
+// game waits for. The renderer (next milestone) plugs in at gx_on_*().
+#include "ppc.h"
+#include "gx.h"
+#include "events.h"
+#include "game_symbols.h"
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+GxStats g_gxStats;
+static uint32_t g_vcdLo = 0, g_vcdHi = 0;
+static uint32_t g_vatA[8], g_vatB[8], g_vatC[8];
+static std::vector<uint8_t> g_pending;      // bytes received but not yet a whole command
+static bool g_logGx = std::getenv("G2_LOG_GX") != nullptr;
+
+// ---------------------------------------------------------------- vertex size
+static int comp_size(uint32_t type) { return type <= 1 ? 1 : type <= 3 ? 2 : 4; }
+static int color_size(uint32_t type) { static const int s[8] = {2, 3, 4, 2, 3, 4, 4, 4}; return s[type & 7]; }
+
+int gx_vertex_size(int fmt) {
+    uint32_t lo = g_vcdLo, hi = g_vcdHi, a = g_vatA[fmt], b = g_vatB[fmt], cc = g_vatC[fmt];
+    int size = 0;
+    size += (lo & 1);                                   // position/normal matrix index
+    for (int i = 0; i < 8; i++) size += (lo >> (1 + i)) & 1;   // texture matrix indices
+    auto attr = [&](uint32_t mode, int direct) { return mode == 0 ? 0 : mode == 1 ? direct : mode == 2 ? 1 : 2; };
+    // position
+    size += attr((lo >> 9) & 3, ((a & 1) ? 3 : 2) * comp_size((a >> 1) & 7));
+    // normal (NBT = 9 values; "index3" = three separate indices)
+    {
+        uint32_t mode = (lo >> 11) & 3;
+        bool nbt = (a >> 9) & 1, idx3 = (a >> 31) & 1;
+        if (mode == 1) size += (nbt ? 9 : 3) * comp_size((a >> 10) & 7);
+        else if (mode >= 2) size += (nbt && idx3 ? 3 : 1) * (mode == 2 ? 1 : 2);
+    }
+    size += attr((lo >> 13) & 3, color_size((a >> 14) & 7));    // color 0
+    size += attr((lo >> 15) & 3, color_size((a >> 18) & 7));    // color 1
+    // texture coordinates 0-7
+    uint32_t texCnt[8]  = { (a >> 21) & 1, b & 1, (b >> 9) & 1, (b >> 18) & 1, (b >> 27) & 1, (cc >> 5) & 1, (cc >> 14) & 1, (cc >> 23) & 1 };
+    uint32_t texType[8] = { (a >> 22) & 7, (b >> 1) & 7, (b >> 10) & 7, (b >> 19) & 7, (b >> 28) & 7, (cc >> 6) & 7, (cc >> 15) & 7, (cc >> 24) & 7 };
+    for (int i = 0; i < 8; i++)
+        size += attr((hi >> (2 * i)) & 3, (texCnt[i] ? 2 : 1) * comp_size(texType[i]));
+    return size;
+}
+
+// ---------------------------------------------------------------- GPU interrupts (PE)
+// PE registers: 0xCC00100A interrupt control/status, 0xCC00100E last token.
+static uint16_t g_peCtrl = 0, g_peToken = 0;
+
+static void raise_pe(uint32_t handler) {
+    events_post([handler](Ctx* c) {
+        uint32_t table = ld32(SYM_InterruptHandlerTable);
+        int slot = -1;
+        for (int i = 0; table && i < 32; i++) if (ld32(table + 4 * i) == handler) { slot = i; break; }
+        if (slot >= 0) call_guest(c, handler, (uint32_t)slot, ld32(0x800000D4));
+    });
+}
+static void bp_write(uint32_t v) {
+    uint32_t reg = v >> 24, val = v & 0xFFFFFF;
+    g_gxStats.bpWrites++;
+    if (reg == 0x45) {                         // "draw done": everything before this has been drawn
+        g_gxStats.drawDones++;
+        g_peCtrl |= 0x8;
+        if (g_peCtrl & 0x2) raise_pe(SYM_GXFinishInterruptHandler);
+    } else if (reg == 0x47 || reg == 0x48) {   // token (0x48 = token + interrupt)
+        g_peToken = (uint16_t)val;
+        g_gxStats.tokens++;
+        if (reg == 0x48) { g_peCtrl |= 0x4; if (g_peCtrl & 0x1) raise_pe(SYM_GXTokenInterruptHandler); }
+    }
+    gx_on_bp(reg, val);
+}
+bool gx_pe_read(uint32_t off, uint32_t& v) {
+    if (off == 0x0A) { v = g_peCtrl; return true; }
+    if (off == 0x0E) { v = g_peToken; return true; }
+    return false;
+}
+bool gx_pe_write(uint32_t off, uint32_t v) {
+    if (off == 0x0A) {                         // bits 0-1 enables; bits 2-3 write 1 to clear
+        g_peCtrl = (uint16_t)((g_peCtrl & 0xC & ~v) | (v & 0x3));
+        return true;
+    }
+    if (off == 0x0E) { g_peToken = (uint16_t)v; return true; }
+    return false;
+}
+
+// ---------------------------------------------------------------- command parser
+static uint32_t rd32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+static uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] << 8 | p[1]); }
+
+static void parse(const uint8_t* data, size_t len, size_t& used, int depth);
+
+static void cp_write(uint32_t reg, uint32_t v) {
+    if (reg == 0x50) g_vcdLo = v;
+    else if (reg == 0x60) g_vcdHi = v;
+    else if ((reg & 0xF8) == 0x70) g_vatA[reg & 7] = v;
+    else if ((reg & 0xF8) == 0x80) g_vatB[reg & 7] = v;
+    else if ((reg & 0xF8) == 0x90) g_vatC[reg & 7] = v;
+    gx_on_cp(reg, v);
+}
+
+// Returns the size of the command at p, or 0 if more bytes are needed.
+static size_t command(const uint8_t* p, size_t avail, int depth) {
+    uint8_t op = p[0];
+    switch (op) {
+        case 0x00: return 1;                                 // NOP
+        case 0x48: return 1;                                 // invalidate vertex cache
+        case 0x08: if (avail < 6) return 0; cp_write(p[1], rd32(p + 2)); return 6;
+        case 0x10: {
+            if (avail < 5) return 0;
+            uint32_t h = rd32(p + 1), n = (h >> 16) + 1;
+            size_t sz = 5 + 4 * n; if (avail < sz) return 0;
+            gx_on_xf(h & 0xFFFF, n, p + 5);
+            g_gxStats.xfLoads++;
+            return sz;
+        }
+        case 0x20: case 0x28: case 0x30: case 0x38:          // indexed XF load
+            if (avail < 5) return 0; gx_on_xf_indexed(op, rd32(p + 1)); return 5;
+        case 0x61: if (avail < 5) return 0; bp_write(rd32(p + 1)); return 5;
+        case 0x40: {                                         // call display list in memory
+            if (avail < 9) return 0;
+            uint32_t addr = rd32(p + 1), size = rd32(p + 5);
+            g_gxStats.displayLists++;
+            if (depth < 4 && size && size < 0x1000000) {
+                std::vector<uint8_t> dl(size);
+                for (uint32_t i = 0; i < size; i++) dl[i] = ld8(addr + i);
+                size_t used = 0;
+                parse(dl.data(), dl.size(), used, depth + 1);
+            }
+            return 9;
+        }
+        default:
+            if (op >= 0x80 && op < 0xC0) {                   // draw primitive
+                if (avail < 3) return 0;
+                int fmt = op & 7;
+                uint32_t count = rd16(p + 1);
+                size_t sz = 3 + (size_t)count * gx_vertex_size(fmt);
+                if (avail < sz) return 0;
+                g_gxStats.draws++; g_gxStats.vertices += count;
+                gx_on_draw(op & 0xF8, fmt, count, p + 3);
+                return sz;
+            }
+            g_gxStats.unknownOps++;
+            if (g_logGx && g_gxStats.unknownOps < 20) std::fprintf(stderr, "[gx] unknown command byte 0x%02X skipped\n", op);
+            return 1;
+    }
+}
+
+static void parse(const uint8_t* data, size_t len, size_t& used, int depth) {
+    while (used < len) {
+        size_t n = command(data + used, len - used, depth);
+        if (n == 0) return;            // incomplete: wait for more bytes
+        used += n;
+    }
+}
+
+void gx_fifo_write(uint32_t v, int size) {
+    for (int i = size - 1; i >= 0; i--) g_pending.push_back((uint8_t)(v >> (8 * i)));
+    g_gxStats.bytes += size;
+    size_t used = 0;
+    parse(g_pending.data(), g_pending.size(), used, 0);
+    if (used) g_pending.erase(g_pending.begin(), g_pending.begin() + (ptrdiff_t)used);
+}
+
