@@ -18,12 +18,15 @@
 void f_80004050(Ctx*);   // __start, the game's entry point
 
 int gx_selftest();
+int interp_selftest();
 
 int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--gx-selftest") {
         g_phys = (uint8_t*)std::calloc(1, 0x20000000);
         return gx_selftest();
     }
+    bool interpTest = argc >= 3 && std::string(argv[1]) == "--interp-selftest";
+    if (interpTest) { argv++; argc--; }
     if (argc < 2) {
         std::printf("Usage: galaxy2 <path to main.dol>\n");
         return 1;
@@ -42,6 +45,7 @@ int main(int argc, char** argv) {
     std::memset(M(kBssAddr), 0, kBssSize);
     for (const DolSection& s : kDolSections)
         std::memcpy(M(s.addr), dol.data() + s.fileOffset, s.size);
+    if (interpTest) return interp_selftest();
 
     // boot.bin sits next to main.dol in the folder Dolphin extracted.
     std::string bootPath = argv[1];

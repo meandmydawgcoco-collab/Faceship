@@ -33,6 +33,8 @@ endif()
 add_executable(galaxy2
   runtime/main.cpp
   runtime/runtime.cpp
+  runtime/interp.cpp
+  runtime/interp_selftest.cpp
   runtime/mmio.cpp
   runtime/boot.cpp
   runtime/hle.cpp

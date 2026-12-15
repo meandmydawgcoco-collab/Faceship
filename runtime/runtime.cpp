@@ -19,10 +19,15 @@ static GuestFn find_fn(uint32_t addr) {
     return (it != end && it->addr == addr) ? it->fn : nullptr;
 }
 
+GuestFn find_guest_fn(uint32_t addr) { return find_fn(addr); }
+void interp_call(Ctx* c, uint32_t target);   // interp.cpp
+
+// A jump through a register (function pointer, virtual call, return address).
+// Code that was translated ahead of time runs directly; anything else (code the
+// game loads while running, like the Home Button menu module) is interpreted.
 void call_indirect(Ctx* c, uint32_t target) {
     if (GuestFn f = find_fn(target)) { f(c); return; }
-    std::fprintf(stderr, "[runtime] jump to 0x%08X, which is not the start of a known function\n", target);
-    std::abort();
+    interp_call(c, target);
 }
 
 void unimpl(Ctx*, uint32_t pc, uint32_t ins) {

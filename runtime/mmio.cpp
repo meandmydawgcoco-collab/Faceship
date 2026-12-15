@@ -114,7 +114,10 @@ static uint32_t ai_read(uint32_t off, int size, bool& handled) {
 }
 
 // ---------------------------------------------------------------- dispatch
+bool g_mmioMuted = false;   // interpreter self-test: hardware registers switched off
+
 uint32_t mmio_read(uint32_t a, int size) {
+    if (g_mmioMuted) return 0;
     uint32_t off = a & 0xFFFF;
     bool handled = false; uint32_t v = 0;
     if ((a & 0xFFFFFF00u) == 0xCC001000u) { uint32_t pv; if (gx_pe_read(off & 0xFF, pv)) { log_once("R", a, pv, size); return pv; } }
@@ -129,6 +132,7 @@ uint32_t mmio_read(uint32_t a, int size) {
 }
 
 void mmio_write(uint32_t a, uint32_t v, int size) {
+    if (g_mmioMuted) return;
     uint32_t off = a & 0xFFFF;
     log_once("W", a, v, size);
     if ((a & 0xFFFFFFE0u) == 0xCC008000u) {              // write-gather pipe: graphics commands
