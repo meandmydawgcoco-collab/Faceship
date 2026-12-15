@@ -35,6 +35,8 @@ add_executable(galaxy2
   runtime/runtime.cpp
   runtime/interp.cpp
   runtime/interp_selftest.cpp
+  runtime/input.cpp
+  runtime/wpad.cpp
   runtime/mmio.cpp
   runtime/boot.cpp
   runtime/hle.cpp
@@ -47,6 +49,7 @@ add_executable(galaxy2
   runtime/timers.cpp
   runtime/gx_fifo.cpp
   runtime/gx_render.cpp
+  runtime/raster_pool.cpp
   runtime/gx_texture.cpp
   runtime/selftest.cpp
   ${GEN_FILES})

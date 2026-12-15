@@ -139,17 +139,30 @@ int threads_started() { return g_threadCount; }
 
 // Developer aid: print where every game thread is parked (return addresses up
 // its stack). tools/symbolize.py turns the addresses into function names.
+static void print_stack(uint32_t sp) {
+    for (int i = 0; i < 16 && sp && sp != 0xFFFFFFFF && (sp >> 28) == 8; i++) {
+        uint32_t next = ld32(sp);
+        if (!next || next == 0xFFFFFFFF) break;
+        std::fprintf(stderr, " %08X", ld32(next + 4));
+        sp = next;
+    }
+}
+// OSThread starts with its OSContext; after it: state (u16) at 0x2C8,
+// suspend count at 0x2CC, priority at 0x2D0.
 void threads_dump() {
-    std::fprintf(stderr, "[threads] --- where each game thread is waiting ---\n");
+    uint32_t cur = ld32(0x800000E4);
+    std::fprintf(stderr, "[threads] --- where each game thread is waiting (current %08X) ---\n", cur);
     for (auto& [ctxAddr, t] : g_byContext) {
         uint32_t sp = ld32(ctxAddr + CTX_GPR + 4);
-        std::fprintf(stderr, "[threads] context %08X: pc %08X stack", ctxAddr, ld32(ctxAddr + CTX_SRR0));
-        for (int i = 0; i < 14 && sp && sp != 0xFFFFFFFF && (sp >> 28) == 8; i++) {
-            uint32_t next = ld32(sp);
-            if (!next || next == 0xFFFFFFFF) break;
-            std::fprintf(stderr, " %08X", ld32(next + 4));
-            sp = next;
-        }
+        std::fprintf(stderr, "[threads] context %08X (state %u, suspend %d, priority %d): pc %08X stack", ctxAddr,
+                     ld16(ctxAddr + 0x2C8), (int32_t)ld32(ctxAddr + 0x2CC), (int32_t)ld32(ctxAddr + 0x2D0), ld32(ctxAddr + CTX_SRR0));
+        if (ctxAddr != cur) print_stack(sp);
         std::fprintf(stderr, "\n");
     }
+}
+// The thread that is running right now (its stack pointer is live in r1).
+void threads_dump_running(uint32_t sp, uint32_t pcHint) {
+    std::fprintf(stderr, "[threads] running thread %08X: at %08X stack", ld32(0x800000E4), pcHint);
+    print_stack(sp);
+    std::fprintf(stderr, "\n");
 }

@@ -36,11 +36,12 @@ OSDisableInterrupts
 OSEnableInterrupts
 OSRestoreInterrupts
 
-# Wii Remote: "nothing connected" until Ally X controls are added (runtime/hle.cpp)
+# Wii Remote: channel 0 is a Wii Remote + Nunchuk driven by the PC controls (runtime/wpad.cpp)
 WPADInit
 WPADGetStatus
 WPADProbe
 KPADReadEx
+WPADGetInfoAsync        # battery / status query: answered at once (full battery)
 
 # Audio DSP: the game uploads its own mixing program to the DSP. Skipped until
 # the audio milestone mixes sound on the PC instead (runtime/hle.cpp)

@@ -107,7 +107,29 @@ static void cp_write(uint32_t reg, uint32_t v) {
 }
 
 // Returns the size of the command at p, or 0 if more bytes are needed.
+static size_t command_inner(const uint8_t* p, size_t avail, int depth);
+// G2_LOG_GX: remember the last few commands, to show what came before a bad byte
+struct RecentCmd { uint8_t bytes[12]; size_t size; int depth; };
+static RecentCmd g_recent[8]; static unsigned g_recentPos = 0;
 static size_t command(const uint8_t* p, size_t avail, int depth) {
+    size_t n = command_inner(p, avail, depth);
+    if (g_logGx && n) {
+        RecentCmd& r = g_recent[g_recentPos++ & 7];
+        r.size = n; r.depth = depth;
+        for (int i = 0; i < 12; i++) r.bytes[i] = i < (int)n ? p[i] : 0;
+    }
+    return n;
+}
+static void dump_recent() {
+    for (unsigned i = 0; i < 8; i++) {
+        const RecentCmd& r = g_recent[(g_recentPos + i) & 7];
+        if (!r.size) continue;
+        std::fprintf(stderr, "[gx]    before: %zu bytes (list depth %d):", r.size, r.depth);
+        for (int k = 0; k < 12 && k < (int)r.size; k++) std::fprintf(stderr, " %02X", r.bytes[k]);
+        std::fprintf(stderr, "\n");
+    }
+}
+static size_t command_inner(const uint8_t* p, size_t avail, int depth) {
     uint8_t op = p[0];
     switch (op) {
         case 0x00: return 1;                                 // NOP
@@ -148,7 +170,10 @@ static size_t command(const uint8_t* p, size_t avail, int depth) {
                 return sz;
             }
             g_gxStats.unknownOps++;
-            if (g_logGx && g_gxStats.unknownOps < 20) std::fprintf(stderr, "[gx] unknown command byte 0x%02X skipped\n", op);
+            if (g_logGx && g_gxStats.unknownOps < 20) {
+                std::fprintf(stderr, "[gx] unknown command byte 0x%02X skipped (list depth %d, vcd %08X %08X)\n", op, depth, g_vcdLo, g_vcdHi);
+                if (g_gxStats.unknownOps == 1) dump_recent();
+            }
             return 1;
     }
 }
@@ -162,6 +187,7 @@ static void parse(const uint8_t* data, size_t len, size_t& used, int depth) {
 }
 
 void gx_fifo_write(uint32_t v, int size) {
+    GxTimer timer(g_gxStats.nsFifo);
     for (int i = size - 1; i >= 0; i--) g_pending.push_back((uint8_t)(v >> (8 * i)));
     g_gxStats.bytes += size;
     size_t used = 0;
@@ -169,3 +195,12 @@ void gx_fifo_write(uint32_t v, int size) {
     if (used) g_pending.erase(g_pending.begin(), g_pending.begin() + (ptrdiff_t)used);
 }
 
+
+// For the "every thread is waiting" report: what is stuck in the command reader.
+void gx_fifo_debug() {
+    std::fprintf(stderr, "[gx] %zu command bytes waiting to be completed", g_pending.size());
+    for (size_t i = 0; i < g_pending.size() && i < 24; i++) std::fprintf(stderr, " %02X", g_pending[i]);
+    if (!g_pending.empty() && g_pending[0] >= 0x80 && g_pending[0] < 0xC0 && g_pending.size() >= 3)
+        std::fprintf(stderr, " (draw: %u vertices of %d bytes)", (unsigned)rd16(&g_pending[1]), gx_vertex_size(g_pending[0] & 7));
+    std::fprintf(stderr, "; PE control %04X\n", g_peCtrl);
+}

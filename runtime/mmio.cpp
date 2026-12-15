@@ -8,6 +8,7 @@
 #include "mmio.h"
 #include "gx.h"
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <unordered_set>
 #include <chrono>
@@ -113,6 +114,46 @@ static uint32_t ai_read(uint32_t off, int size, bool& handled) {
     (void)size; return 0;
 }
 
+// ---------------------------------------------------------------- CPU FIFO
+// Normally the write-gather pipe feeds the GPU directly ("linked": bit 0x10 of
+// the command processor control register 0xCC000002). While the game records a
+// display list (GXBeginDisplayList) the pipe is pointed at a buffer in memory
+// instead: every 32 bytes are written to the address in the processor
+// interface's FIFO write pointer (0xCC003014), which then moves on, wrapping
+// from the FIFO end (0xCC003010) back to its base (0xCC00300C) and setting the
+// wrap bit (0x20000000). GXEndDisplayList reads the pointer to get the size.
+static uint8_t g_gather[32];
+static int g_gatherCount = 0;
+uint64_t g_displayListBytes = 0;
+
+static bool fifo_linked() { return (raw_read(0xCC000002, 2) & 0x10) != 0; }
+
+static void gather_burst() {
+    uint32_t wp = raw_read(0xCC003014, 4), wrap = wp & 0x20000000u, addr = wp & 0x1FFFFFE0u;
+    std::memcpy(M(addr), g_gather, 32);
+    addr += 32;
+    uint32_t end = raw_read(0xCC003010, 4) & 0x1FFFFFE0u, base = raw_read(0xCC00300C, 4) & 0x1FFFFFE0u;
+    if (end && addr > end) { addr = base; wrap = 0x20000000u; }
+    raw_write(0xCC003014, addr | wrap, 4);
+    g_gatherCount = 0;
+    g_displayListBytes += 32;
+}
+
+static void wgp_write(uint32_t v, int size) {
+    if (fifo_linked()) {
+        if (g_gatherCount) {             // bytes left in the pipe from recording: they go to the GPU now
+            for (int i = 0; i < g_gatherCount; i++) gx_fifo_write(g_gather[i], 1);
+            g_gatherCount = 0;
+        }
+        gx_fifo_write(v, size);
+        return;
+    }
+    for (int i = size - 1; i >= 0; i--) {
+        g_gather[g_gatherCount++] = (uint8_t)(v >> (8 * i));
+        if (g_gatherCount == 32) gather_burst();
+    }
+}
+
 // ---------------------------------------------------------------- dispatch
 bool g_mmioMuted = false;   // interpreter self-test: hardware registers switched off
 
@@ -137,7 +178,7 @@ void mmio_write(uint32_t a, uint32_t v, int size) {
     log_once("W", a, v, size);
     if ((a & 0xFFFFFFE0u) == 0xCC008000u) {              // write-gather pipe: graphics commands
         g_gxFifo.bytes += size;
-        gx_fifo_write(v, size);
+        wgp_write(v, size);
         return;
     }
     if ((a & 0xFFFFFF00u) == 0xCC001000u && gx_pe_write(off & 0xFF, v)) return;   // GPU pixel engine

@@ -9,3 +9,6 @@ __OSReschedule          # switch to the best ready thread if a switch is due
 OSSuspendThread         # used to park threads the PC version does not need yet
 GXTokenInterruptHandler   # GPU "reached token" interrupt
 GXFinishInterruptHandler  # GPU "draw done" interrupt
+connectCallback__4WPadFll    # the game's "Wii Remote connected/disconnected" handler (chan, reason)
+extensionCallback__4WPadFll  # the game's "something plugged into the Wii Remote" handler (chan, type)
+getWPad__2MRFl               # returns the game's WPad object for a channel (0 if not created yet)

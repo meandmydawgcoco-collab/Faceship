@@ -23,20 +23,6 @@ HLE(__write_console) {
     c->r[3] = 0;
 }
 
-// ---------------------------------------------------------------- Wii Remote (temporary)
-// Until milestone 6 maps the Ally X controls in, the game sees "no Wii Remote
-// connected" and the Bluetooth driver is never started.
-HLE(WPADInit)      { (void)c; }
-HLE(WPADGetStatus) { c->r[3] = 3; }                  // WPAD_STATE_SETUP: library ready
-HLE(WPADProbe) {                                     // WPADProbe(chan, &type)
-    if (c->r[4]) st32(c->r[4], 0xFD);                 // WPAD_DEV_NOT_FOUND
-    c->r[3] = (uint32_t)-1;                           // WPAD_ERR_NO_CONTROLLER
-}
-HLE(KPADReadEx) {                                    // KPADReadEx(chan, samples, count, &err)
-    if (c->r[6]) st32(c->r[6], (uint32_t)-1);
-    c->r[3] = 0;                                      // no new samples
-}
-
 // ---------------------------------------------------------------- audio DSP (temporary)
 // Pretend the game's DSP program booted. No sound is produced yet.
 HLE(boot__6JASDspFPFPv_v) { (void)c; }

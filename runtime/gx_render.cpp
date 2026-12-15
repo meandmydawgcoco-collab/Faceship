@@ -12,6 +12,7 @@
 #include "gx.h"
 #include "gx_render.h"
 #include "gx_texture.h"
+#include "raster_pool.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -309,19 +310,41 @@ int wrap(int v, int size, uint32_t mode) {
     return v < 0 ? 0 : v >= size ? size - 1 : v;                                      // clamp
 }
 
+// The textures the current triangle uses, looked up once per triangle (not per
+// pixel): the 8 texture maps' pixels, size and wrap modes.
+struct TexSlot { const uint32_t* px = nullptr; int w = 1, h = 1; uint32_t wrapS = 0, wrapT = 0; };
+TexSlot g_texSlots[8];
+
+void prepare_textures() {
+    int stages = (int)((bp[0x00] >> 10) & 15) + 1;
+    bool want[8] = {};
+    for (int i = 0; i < stages; i++) {
+        uint32_t tref = bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0);
+        if ((tref >> 6) & 1) want[tref & 7] = true;
+    }
+    for (int m = 0; m < 8; m++) {
+        TexSlot& ts = g_texSlots[m];
+        ts = TexSlot{};
+        if (!want[m]) continue;
+        uint32_t mode0 = bp[m < 4 ? 0x80 + m : 0xA0 + m - 4];
+        uint32_t img0  = bp[m < 4 ? 0x88 + m : 0xA8 + m - 4];
+        uint32_t img3  = bp[m < 4 ? 0x94 + m : 0xB4 + m - 4];
+        uint32_t tlut  = bp[m < 4 ? 0x98 + m : 0xB8 + m - 4];
+        uint32_t w = (img0 & 0x3FF) + 1, h = ((img0 >> 10) & 0x3FF) + 1, fmt = (img0 >> 20) & 15;
+        uint32_t addr = (img3 & 0xFFFFFF) << 5;
+        if (!addr) continue;
+        const DecodedTexture& tex = tex_decode(addr | 0x80000000u, fmt, w, h, (tlut & 0x3FF) << 9, (tlut >> 10) & 3);
+        if (tex.pixels.size() < (size_t)w * h) continue;
+        ts.px = tex.pixels.data(); ts.w = (int)w; ts.h = (int)h; ts.wrapS = mode0 & 3; ts.wrapT = (mode0 >> 2) & 3;
+    }
+}
+
 void sample(int map, float s, float t, int out[4]) {
-    int m = map & 7;
-    uint32_t mode0 = bp[m < 4 ? 0x80 + m : 0xA0 + m - 4];
-    uint32_t img0  = bp[m < 4 ? 0x88 + m : 0xA8 + m - 4];
-    uint32_t img3  = bp[m < 4 ? 0x94 + m : 0xB4 + m - 4];
-    uint32_t tlut  = bp[m < 4 ? 0x98 + m : 0xB8 + m - 4];
-    uint32_t w = (img0 & 0x3FF) + 1, h = ((img0 >> 10) & 0x3FF) + 1, fmt = (img0 >> 20) & 15;
-    uint32_t addr = (img3 & 0xFFFFFF) << 5;
-    if (!addr) { out[0] = out[1] = out[2] = out[3] = 255; return; }
-    const DecodedTexture& tex = tex_decode(addr | 0x80000000u, fmt, w, h, (tlut & 0x3FF) << 9, (tlut >> 10) & 3);
-    int x = wrap((int)std::floor(s * w), (int)w, mode0 & 3);
-    int y = wrap((int)std::floor(t * h), (int)h, (mode0 >> 2) & 3);
-    uint32_t p = tex.pixels[(size_t)y * w + x];
+    const TexSlot& ts = g_texSlots[map & 7];
+    if (!ts.px) { out[0] = out[1] = out[2] = out[3] = 255; return; }
+    int x = wrap((int)std::floor(s * ts.w), ts.w, ts.wrapS);
+    int y = wrap((int)std::floor(t * ts.h), ts.h, ts.wrapT);
+    uint32_t p = ts.px[(size_t)y * ts.w + x];
     out[0] = p >> 24; out[1] = (p >> 16) & 255; out[2] = (p >> 8) & 255; out[3] = p & 255;
 }
 
@@ -411,35 +434,22 @@ bool tev(const Pixel& px, int out[4]) {
     return alpha_test(out[3]);
 }
 
-// ---------------------------------------------------------------- triangles
-void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
-    if (!a.valid || !b.valid || !c.valid) { stats.trianglesSkipped++; return; }
-    float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-    if (std::fabs(area) < 1e-6f) return;
-    // culling (BP 0x00 GENMODE bits 14-15: 1 = cull back, 2 = cull front, 3 = all)
-    uint32_t cull = (bp[0x00] >> 14) & 3;
-    if (cull == 3) return;
-    if (cull == 1 && area > 0) return;
-    if (cull == 2 && area < 0) return;
-    // scissor (BP 0x20/0x21); coordinates carry a 342 bias
-    int sx0 = (int)(bp[0x20] & 0x7FF) - 342, sy0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;
-    int sx1 = (int)(bp[0x21] & 0x7FF) - 342, sy1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
-    if (!bp[0x21]) { sx0 = 0; sy0 = 0; sx1 = EFB_W - 1; sy1 = EFB_H - 1; }
-    int minx = std::max({0, sx0, (int)std::floor(std::min({a.x, b.x, c.x}))});
-    int maxx = std::min({EFB_W - 1, sx1, (int)std::ceil(std::max({a.x, b.x, c.x}))});
-    int miny = std::max({0, sy0, (int)std::floor(std::min({a.y, b.y, c.y}))});
-    int maxy = std::min({EFB_H - 1, sy1, (int)std::ceil(std::max({a.y, b.y, c.y}))});
-    if (minx > maxx || miny > maxy) return;
-    stats.triangles++;
+// ---------------------------------------------------------------- pixel loop
+struct RasterJob { const Vtx *a, *b, *c; float inv; int minx, maxx; };
+
+// Fills rows y0..y1 of one triangle. Different rows never touch the same EFB
+// pixels, so several threads can each do their own rows at once.
+void raster_rows(const RasterJob& j, int y0, int y1) {
+    const Vtx& a = *j.a; const Vtx& b = *j.b; const Vtx& c = *j.c;
     bool zUpdate = (bp[0x40] >> 4) & 1, colorUpdate = (bp[0x41] >> 3) & 1, alphaUpdate = (bp[0x41] >> 4) & 1;
     bool blend = bp[0x41] & 1;
     int numTex = (int)(xfReg[0x3F] & 15);
-    float inv = 1.0f / area;
+    float inv = j.inv;
     const Vtx* V[3] = {&a, &b, &c};
     Pixel px{};
-    for (int y = miny; y <= maxy; y++) {
+    for (int y = y0; y <= y1; y++) {
         float py = y + 0.5f;
-        for (int x = minx; x <= maxx; x++) {
+        for (int x = j.minx; x <= j.maxx; x++) {
             float pxf = x + 0.5f;
             float w0 = ((b.x - pxf) * (c.y - py) - (b.y - py) * (c.x - pxf)) * inv;
             float w1 = ((c.x - pxf) * (a.y - py) - (c.y - py) * (a.x - pxf)) * inv;
@@ -480,10 +490,46 @@ void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
     }
 }
 
+// ---------------------------------------------------------------- triangles
+void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
+    if (!a.valid || !b.valid || !c.valid) { stats.trianglesSkipped++; return; }
+    float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (std::fabs(area) < 1e-6f) return;
+    // culling (BP 0x00 GENMODE bits 14-15: 1 = cull back, 2 = cull front, 3 = all)
+    uint32_t cull = (bp[0x00] >> 14) & 3;
+    if (cull == 3) return;
+    if (cull == 1 && area > 0) return;
+    if (cull == 2 && area < 0) return;
+    // scissor (BP 0x20/0x21); coordinates carry a 342 bias
+    int sx0 = (int)(bp[0x20] & 0x7FF) - 342, sy0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;
+    int sx1 = (int)(bp[0x21] & 0x7FF) - 342, sy1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
+    if (!bp[0x21]) { sx0 = 0; sy0 = 0; sx1 = EFB_W - 1; sy1 = EFB_H - 1; }
+    int minx = std::max({0, sx0, (int)std::floor(std::min({a.x, b.x, c.x}))});
+    int maxx = std::min({EFB_W - 1, sx1, (int)std::ceil(std::max({a.x, b.x, c.x}))});
+    int miny = std::max({0, sy0, (int)std::floor(std::min({a.y, b.y, c.y}))});
+    int maxy = std::min({EFB_H - 1, sy1, (int)std::ceil(std::max({a.y, b.y, c.y}))});
+    if (minx > maxx || miny > maxy) return;
+    stats.triangles++;
+    prepare_textures();
+    RasterJob job{&a, &b, &c, 1.0f / area, minx, maxx};
+    int rows = maxy - miny + 1;
+    if (rows >= 32 && (long)rows * (maxx - minx + 1) >= 12000 && raster_pool_size() > 0) {
+        // Big triangle: split its rows over all CPU cores (bands of 8 rows).
+        int bands = (rows + 7) / 8;
+        raster_parallel(bands, [&](int band) {
+            int y0 = miny + band * 8;
+            raster_rows(job, y0, std::min(maxy, y0 + 7));
+        });
+    } else {
+        raster_rows(job, miny, maxy);
+    }
+}
+
 // ---------------------------------------------------------------- EFB -> XFB copy
 uint8_t clamp8(float v) { return (uint8_t)std::clamp(v, 0.0f, 255.0f); }
 
 void efb_copy(uint32_t ctrl) {
+    GxTimer timer(g_gxStats.nsCopy);
     int x0 = bp[0x49] & 0x3FF, y0 = (bp[0x49] >> 10) & 0x3FF;
     int w = (bp[0x4A] & 0x3FF) + 1, hgt = ((bp[0x4A] >> 10) & 0x3FF) + 1;
     uint32_t dst = (bp[0x4B] & 0xFFFFFF) << 5;
@@ -565,6 +611,7 @@ void gx_on_xf_indexed(uint32_t op, uint32_t value) {
 }
 
 void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
+    GxTimer timer(g_gxStats.nsDraw);
     Reader r{data};
     static Vtx buf[65536];
     if (count > 65536) return;

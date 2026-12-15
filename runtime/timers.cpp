@@ -47,6 +47,18 @@ static void fire_retrace(Ctx* c) {
             (unsigned long long)g_retraces, (unsigned long long)g_gxStats.bytes, (unsigned long long)g_gxStats.draws,
             (unsigned long long)g_gxStats.drawDones, (unsigned long long)g_gxStats.tokens, (unsigned long long)g_gxStats.unknownOps);
     if (g_retraces % 300 == 0) {
+        {   // where the time went in the last 300 video frames (about 5 seconds)
+            static uint64_t lf = 0, ld = 0, lc = 0, ldd = 0;
+            static auto lt = std::chrono::steady_clock::now();
+            auto now = std::chrono::steady_clock::now();
+            double secs = std::chrono::duration<double>(now - lt).count();
+            uint64_t frames = g_gxStats.drawDones - ldd;
+            std::fprintf(stderr, "[status] speed: %.1f game frames/s | GPU commands %.0f ms/s (drawing %.0f, TV copies %.0f)\n",
+                frames / secs, (g_gxStats.nsFifo - lf) / 1e6 / secs, (g_gxStats.nsDraw - ld) / 1e6 / secs, (g_gxStats.nsCopy - lc) / 1e6 / secs);
+            lf = g_gxStats.nsFifo; ld = g_gxStats.nsDraw; lc = g_gxStats.nsCopy; ldd = g_gxStats.drawDones; lt = now;
+        }
+        static bool dumpThreads = std::getenv("G2_DUMP_THREADS") != nullptr;
+        if (dumpThreads) { void threads_dump(); void threads_dump_running(uint32_t, uint32_t); threads_dump(); threads_dump_running(c->r[1], c->lr); void gx_fifo_debug(); gx_fifo_debug(); }
         const RenderStats& rs = render_stats();
         std::fprintf(stderr, "[status] renderer: %llu triangles drawn, %llu skipped, %llu frames copied to the TV buffer\n",
             (unsigned long long)rs.triangles, (unsigned long long)rs.trianglesSkipped, (unsigned long long)rs.xfbCopies);

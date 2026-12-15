@@ -1,0 +1,87 @@
+// input.cpp - the controller state the game reads every frame.
+//
+// The live state comes from the PC controls (window.cpp). For testing without
+// anybody holding the controller, G2_INPUT_SCRIPT adds scripted presses:
+//
+//   G2_INPUT_SCRIPT="600-610:A;900-905:A;1200-1400:STICKUP"
+//
+// means "hold A during game frames 600-610 and 900-905, push the stick up
+// during 1200-1400". Names: A B 1 2 PLUS MINUS HOME UP DOWN LEFT RIGHT Z C
+// SHAKE STICKUP STICKDOWN STICKLEFT STICKRIGHT. Several names: "A+Z".
+#include "input.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+InputState g_live, g_out;
+uint64_t g_frame = 0;
+
+struct ScriptStep { uint64_t from, to; std::string names; };
+std::vector<ScriptStep> g_script;
+bool g_scriptLoaded = false;
+
+void load_script() {
+    g_scriptLoaded = true;
+    const char* s = std::getenv("G2_INPUT_SCRIPT");
+    if (!s) return;
+    std::string all = s;
+    size_t pos = 0;
+    while (pos < all.size()) {
+        size_t end = all.find(';', pos);
+        if (end == std::string::npos) end = all.size();
+        std::string item = all.substr(pos, end - pos);
+        pos = end + 1;
+        unsigned long long a = 0, b = 0; char names[128] = {};
+        if (std::sscanf(item.c_str(), "%llu-%llu:%127s", &a, &b, names) == 3 ||
+            (std::sscanf(item.c_str(), "%llu:%127s", &a, names) == 2 && (b = a, true)))
+            g_script.push_back({a, b, names});
+    }
+    std::fprintf(stderr, "[input] %zu scripted presses loaded from G2_INPUT_SCRIPT\n", g_script.size());
+}
+
+void apply(InputState& st, const std::string& names) {
+    size_t pos = 0;
+    while (pos <= names.size()) {
+        size_t end = names.find('+', pos);
+        if (end == std::string::npos) end = names.size();
+        std::string n = names.substr(pos, end - pos);
+        pos = end + 1;
+        struct { const char* name; uint32_t bit; } btn[] = {
+            {"A", WB_A}, {"B", WB_B}, {"1", WB_1}, {"2", WB_2}, {"PLUS", WB_PLUS}, {"MINUS", WB_MINUS},
+            {"HOME", WB_HOME}, {"UP", WB_UP}, {"DOWN", WB_DOWN}, {"LEFT", WB_LEFT}, {"RIGHT", WB_RIGHT},
+            {"Z", WB_Z}, {"C", WB_C}};
+        for (auto& b : btn) if (n == b.name) st.buttons |= b.bit;
+        if (n == "SHAKE") st.shake = true;
+        if (n == "STICKUP") st.stickY = 1;
+        if (n == "STICKDOWN") st.stickY = -1;
+        if (n == "STICKLEFT") st.stickX = -1;
+        if (n == "STICKRIGHT") st.stickX = 1;
+    }
+}
+}
+
+void input_set_live(const InputState& s) { g_live = s; }
+
+// Video frame: nothing to do here any more (the live state is already stored).
+void input_frame() {}
+
+// Game frame: the game reads its controllers once per frame of its own, which
+// can be slower than 60 per second on a slow PC. Counting these keeps scripted
+// presses at the same point of the game on every run.
+void input_game_frame() {
+    if (!g_scriptLoaded) load_script();
+    g_frame++;
+    InputState st = g_live;
+    for (const ScriptStep& step : g_script)
+        if (g_frame >= step.from && g_frame <= step.to) {
+            apply(st, step.names);
+            if (g_frame == step.from) std::fprintf(stderr, "[input] frame %llu: script presses %s\n", (unsigned long long)g_frame, step.names.c_str());
+        }
+    g_out = st;
+}
+
+const InputState& input_state() { return g_out; }
+uint64_t input_frame_count() { return g_frame; }
