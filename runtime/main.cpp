@@ -40,10 +40,34 @@ int main(int argc, char** argv) {
     }
     bool interpTest = argc >= 3 && std::string(argv[1]) == "--interp-selftest";
     if (interpTest) { argv++; argc--; }
-    if (argc < 2) {
-        std::printf("Usage: galaxy2 <path to main.dol>\n");
-        return 1;
+    // "--audio": sound on at full volume, whatever mute settings say
+    std::vector<char*> args(argv, argv + argc);
+    for (size_t i = 1; i < args.size();) {
+        if (std::string(args[i]) == "--audio") {
+#ifdef _WIN32
+            _putenv_s("G2_FORCE_AUDIO", "1");
+#else
+            setenv("G2_FORCE_AUDIO", "1", 1);
+#endif
+            args.erase(args.begin() + i);
+        } else i++;
     }
+    // No main.dol given (e.g. galaxy2.exe was double-clicked): look next to the program.
+    static std::string found;
+    if (args.size() < 2) {
+        std::string dir = menu_exe_dir();
+        for (const char* rel : {"main.dol", "sys/main.dol", "../sys/main.dol", "smg2/sys/main.dol"}) {
+            std::string p = dir + rel;
+            if (FILE* t = std::fopen(p.c_str(), "rb")) { std::fclose(t); found = p; break; }
+        }
+        if (found.empty()) {
+            std::printf("Usage: galaxy2 <path to main.dol> [--audio]\n(or put galaxy2.exe next to main.dol and double-click it)\n");
+            return 1;
+        }
+        args.push_back(&found[0]);
+        std::printf("Using %s\n", found.c_str());
+    }
+    argc = (int)args.size(); args.push_back(nullptr); argv = args.data();
     FILE* fp = std::fopen(argv[1], "rb");
     if (!fp) { std::printf("Could not open %s\n", argv[1]); return 1; }
     std::vector<uint8_t> dol;

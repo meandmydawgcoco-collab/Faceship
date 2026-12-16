@@ -187,7 +187,7 @@ void save_settings() {
     auto I = [&](const char* k, int v) { std::fprintf(f, "%s=%d\n", k, v); };
     B("fullscreen", S.fullscreen); B("vsync", S.vsync); I("scale", S.scale); B("widescreen", S.widescreen);
     B("stretch", S.stretch); B("show_fps", S.showFps); B("texture_pack", S.texturePack); B("software_renderer", S.software);
-    I("volume", S.volume); B("mute", S.mute); B("mute_in_background", S.muteInBackground);
+    I("volume", S.volume); B("mute", S.mute); B("mute_in_background", S.muteInBackground); B("force_audio", S.forceAudio);
     I("pointer_speed", S.pointerSpeed); I("deadzone", S.deadzone); B("invert_pointer_y", S.invertPointerY);
     I("game_speed", S.gameSpeed); B("pause_in_background", S.pauseInBackground); B("messages", S.messages);
     B("show_position", S.showPos); B("show_stats", S.showStats); B("frame_pacing", S.pacing); B("dump_textures", S.dumpTextures);
@@ -203,7 +203,7 @@ void load_settings() {
     std::map<std::string, bool*> bools = {
         {"fullscreen", &S.fullscreen}, {"vsync", &S.vsync}, {"widescreen", &S.widescreen}, {"stretch", &S.stretch},
         {"show_fps", &S.showFps}, {"texture_pack", &S.texturePack}, {"software_renderer", &S.software}, {"mute", &S.mute},
-        {"mute_in_background", &S.muteInBackground}, {"invert_pointer_y", &S.invertPointerY},
+        {"mute_in_background", &S.muteInBackground}, {"force_audio", &S.forceAudio}, {"invert_pointer_y", &S.invertPointerY},
         {"pause_in_background", &S.pauseInBackground}, {"messages", &S.messages}, {"show_position", &S.showPos},
         {"show_stats", &S.showStats}, {"frame_pacing", &S.pacing}, {"dump_textures", &S.dumpTextures},
         {"cheat_infinite_health", &S.infHealth}, {"cheat_infinite_lives", &S.infLives}, {"cheat_moon_jump", &S.moonJump}};
@@ -516,6 +516,13 @@ const int kHelpCount = (int)(sizeof kHelp / sizeof kHelp[0]);
 void mark_restart() { g_restartNeeded = true; menu_message("Restart to apply this change (Game tab)"); }
 
 void changed(const Item& it) {
+    if (it.b == &S.forceAudio) {   // takes effect at once
+#ifdef _WIN32
+        _putenv_s("G2_FORCE_AUDIO", S.forceAudio ? "1" : "0");
+#else
+        setenv("G2_FORCE_AUDIO", S.forceAudio ? "1" : "0", 1);
+#endif
+    }
     save_settings();
     window_apply_settings();
     if (it.restart) mark_restart();
@@ -569,6 +576,8 @@ std::vector<Item> build_tab(int tab) {
         v.push_back(slider("Volume", &S.volume, 0, 100, 5, "%", "Loudness of music and sound effects."));
         v.push_back(toggle("Mute", &S.mute, "Silence all sound."));
         v.push_back(toggle("Mute when in the background", &S.muteInBackground, "Silence the game while another window is in front."));
+        {   Item f = toggle("Always play sound (override)", &S.forceAudio, "Sound always on at full volume: ignores Mute, the volume slider and G2_MUTE. Same as starting with galaxy2.exe --audio.");
+            f.act = nullptr; v.push_back(f); }
         break;
     case 3:
         v.push_back(slider("Pointer speed (right stick)", &S.pointerSpeed, 25, 300, 25, "%", "How fast the right stick moves the Star Pointer."));
@@ -900,9 +909,12 @@ void settings_load_and_apply_env() {
     if (S.vsync) set_env_default("G2_VSYNC", "1");
     if (!S.texturePack) set_env_default("G2_NO_TEXTURE_PACK", "1");
     if (S.dumpTextures) set_env_default("G2_DUMP_TEXTURES", "1");
+    if (S.forceAudio) set_env_default("G2_FORCE_AUDIO", "1");
+    if (const char* f = std::getenv("G2_FORCE_AUDIO")) if (*f && *f != '0') S.forceAudio = true;
 }
 
 const MenuSettings& settings() { return S; }
+std::string menu_exe_dir() { return exe_dir(); }
 std::string menu_screenshot_dir() { return exe_dir() + "screenshots/"; }
 void settings_clear_env() {
     for (const std::string& k : g_envSet) {

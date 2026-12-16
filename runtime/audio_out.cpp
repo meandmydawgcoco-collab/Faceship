@@ -9,7 +9,14 @@ static SDL_AudioStream* g_stream = nullptr;
 static int g_rate = 0;
 static bool g_failed = false, g_muted = false;
 static float g_volume = 1.0f;   // the PC menu's volume
-void audio_out_set_volume(float v) { g_volume = v; if (g_stream) SDL_SetAudioStreamGain(g_stream, v); }
+// G2_FORCE_AUDIO=1 (or "galaxy2.exe --audio", or the menu's "Always play sound"): sound on at
+// full volume whatever G2_MUTE or the menu's mute / volume say.
+static bool forced() { const char* f = std::getenv("G2_FORCE_AUDIO"); return f && *f && *f != '0'; }
+void audio_out_set_volume(float v) {
+    if (forced()) v = 1.0f;
+    g_volume = v; if (g_stream) SDL_SetAudioStreamGain(g_stream, v);
+}
+static uint64_t g_sentFrames = 0;
 static FILE* g_wav = nullptr;
 static uint32_t g_wavBytes = 0;
 static std::mutex g_lock;
@@ -37,12 +44,21 @@ static bool open_device(int rate) {
         if (g_wav) { wav_header(g_wav, rate, 0); std::atexit(wav_close); }
     }
     const char* m = std::getenv("G2_MUTE");
-    g_muted = m && *m && *m != '0';
+    g_muted = m && *m && *m != '0' && !forced();
+    if (forced()) { g_volume = 1.0f; std::fprintf(stderr, "[audio] sound forced on at full volume\n"); }
     if (g_muted) { std::fprintf(stderr, "[audio] muted (G2_MUTE)\n"); return true; }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) { std::fprintf(stderr, "[audio] no sound device: %s\n", SDL_GetError()); return false; }
     SDL_AudioSpec spec{ SDL_AUDIO_S16, 2, rate };
     g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-    if (!g_stream) { std::fprintf(stderr, "[audio] could not open the sound device: %s\n", SDL_GetError()); return false; }
+    if (!g_stream) {   // the default device would not open: try each speaker device in turn
+        std::fprintf(stderr, "[audio] default sound device failed (%s); trying the others\n", SDL_GetError());
+        int n = 0; SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n);
+        for (int i = 0; ids && i < n && !g_stream; i++) g_stream = SDL_OpenAudioDeviceStream(ids[i], &spec, nullptr, nullptr);
+        SDL_free(ids);
+    }
+    if (!g_stream) { std::fprintf(stderr, "[audio] could not open any sound device: %s\n", SDL_GetError()); return false; }
+    {   const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(g_stream));
+        std::fprintf(stderr, "[audio] speakers: %s\n", name ? name : "(default)"); }
     SDL_SetAudioStreamGain(g_stream, g_volume);
     SDL_ResumeAudioStreamDevice(g_stream);
     std::fprintf(stderr, "[audio] playing at %d Hz\n", rate);
@@ -67,6 +83,14 @@ void audio_out_push(const int16_t* lr, int frames, int rate) {
     }
     if (!g_stream) return;
     // Keep the delay short: if more than ~120 ms is waiting, drop this block.
-    if (SDL_GetAudioStreamQueued(g_stream) > g_rate * 4 * 120 / 1000) return;
+    {   static uint64_t calls = 0, dropped = 0; calls++;
+        int q = SDL_GetAudioStreamQueued(g_stream);
+        if (std::getenv("G2_AUDIO_DEBUG") && calls % 200 == 0)
+            std::fprintf(stderr, "[audio] block %llu: %d bytes waiting, %llu dropped, sent %llu frames\n", (unsigned long long)calls, q, (unsigned long long)dropped, (unsigned long long)g_sentFrames);
+        if (q > g_rate * 4 * 120 / 1000) { dropped++; return; }
+    }
     SDL_PutAudioStreamData(g_stream, lr, frames * 4);
+    uint64_t before = g_sentFrames; g_sentFrames += frames;
+    if (before < (uint64_t)rate * 5 && g_sentFrames >= (uint64_t)rate * 5)   // proof that sound is flowing
+        std::fprintf(stderr, "[audio] 5 seconds of sound sent to the speakers (volume %.0f%%)\n", g_volume * 100);
 }

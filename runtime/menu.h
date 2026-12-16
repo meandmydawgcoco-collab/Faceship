@@ -27,6 +27,7 @@ struct MenuSettings {
     int  volume = 100;         // percent
     bool mute = false;
     bool muteInBackground = false;
+    bool forceAudio = false;   // override every mute: sound always on at full volume
     // controls
     int  pointerSpeed = 100;   // percent
     int  deadzone = 18;        // percent of stick travel ignored
@@ -64,7 +65,8 @@ void menu_video_frame(uint64_t gameFrames);
 void menu_message(const std::string& text);   // a short pop-up message
 bool menu_take_screenshot_request();
 std::string menu_screenshot_dir();            // ".../screenshots/" next to galaxy2.exe
-void settings_clear_env();                    // undo settings_load_and_apply_env (before restarting)
+void settings_clear_env();
+std::string menu_exe_dir();                   // the folder galaxy2.exe is in, ending in a slash                    // undo settings_load_and_apply_env (before restarting)
 bool menu_quit_requested();
 bool menu_restart_requested();
 
