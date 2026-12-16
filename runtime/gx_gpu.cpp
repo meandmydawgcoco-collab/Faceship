@@ -827,7 +827,9 @@ void gpu_draw(const GpuVtx* v, int nv, const uint32_t* idx, int ni) {
 }
 
 static bool g_readback = std::getenv("G2_SAVE_FRAMES") != nullptr;
-bool gpu_readback_wanted() { return g_readback; }
+static bool g_readbackOnce = false;   // one picture asked for (G2_LIVE_SHOT)
+bool gpu_readback_wanted() { bool r = g_readback || g_readbackOnce; g_readbackOnce = false; return r; }
+void gpu_request_readback() { g_readbackOnce = true; }
 void gpu_set_readback(bool on) { g_readback = on; }
 
 void gpu_read_efb(int x0, int y0, int w, int h, uint32_t* out) {

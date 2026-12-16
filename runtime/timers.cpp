@@ -1,6 +1,7 @@
 // timers.cpp - things that happen on a clock: the video "frame finished"
 // interrupt (60 times a second on an NTSC Wii).
 #include "ppc.h"
+#include "input.h"
 #include "events.h"
 #include "mmio.h"
 #include "game_symbols.h"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <vector>
+#include <string>
 
 using Clock = std::chrono::steady_clock;
 static Clock::time_point g_nextRetrace;
@@ -51,6 +53,20 @@ static void fire_retrace(Ctx* c) {
             render_xfb_to_rgba(rs.lastXfb, rs.lastXfbWidth, rs.lastXfbHeight, rs.lastXfbStride, px.data());
             char name[64]; std::snprintf(name, sizeof name, "frame_%05llu.bmp", (unsigned long long)g_retraces);
             save_bmp(name, px.data(), (int)rs.lastXfbWidth, (int)rs.lastXfbHeight);
+        }
+    }
+    {   // G2_LIVE_SHOT=file.bmp: keep overwriting one picture (every 15 video frames) for live steering
+        static const char* lp = std::getenv("G2_LIVE_SHOT");
+        const RenderStats& rs = render_stats();
+        void gpu_request_readback();
+        if (lp && g_retraces % 15 == 14) gpu_request_readback();   // the next TV picture comes back from the graphics chip
+        if (lp && g_retraces % 15 == 0 && rs.lastXfb && rs.lastXfbWidth && rs.lastXfbHeight) {
+            std::vector<uint32_t> px(rs.lastXfbWidth * rs.lastXfbHeight);
+            render_xfb_to_rgba(rs.lastXfb, rs.lastXfbWidth, rs.lastXfbHeight, rs.lastXfbStride, px.data());
+            std::string tmp = std::string(lp) + ".tmp";
+            save_bmp(tmp.c_str(), px.data(), (int)rs.lastXfbWidth, (int)rs.lastXfbHeight);
+            std::remove(lp); std::rename(tmp.c_str(), lp);
+            if (FILE* f = std::fopen((std::string(lp) + ".txt").c_str(), "w")) { std::fprintf(f, "%llu\n", (unsigned long long)input_frame_count()); std::fclose(f); }
         }
     }
     if (g_retraces % 300 == 0)   // every ~5 seconds: a status line for developers

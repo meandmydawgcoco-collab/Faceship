@@ -9,6 +9,11 @@
 // during 1200-1400". Names: A B 1 2 PLUS MINUS HOME UP DOWN LEFT RIGHT Z C
 // SHAKE STICKUP STICKDOWN STICKLEFT STICKRIGHT, and @x,y to point the remote
 // at a screen position (-1..1 each, e.g. "@0.5,-0.2"). Several names: "A+Z".
+//
+// G2_INPUT_LIVE=file: steer a running game from another program. Each line
+// added to the file is "frames:names" (hold names for that many game frames,
+// after the previous line has finished), e.g. "90:STICKRIGHT" or "10:A".
+// "frames:-" waits. Combine with G2_LIVE_SHOT to see the picture.
 #include "input.h"
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +48,7 @@ void load_script() {
     std::fprintf(stderr, "[input] %zu scripted presses loaded from G2_INPUT_SCRIPT\n", g_script.size());
 }
 
-void apply(InputState& st, const std::string& names) {
+void apply_names(InputState& st, const std::string& names) {
     size_t pos = 0;
     while (pos <= names.size()) {
         size_t end = names.find('+', pos);
@@ -68,6 +73,43 @@ void apply(InputState& st, const std::string& names) {
 }
 }
 
+// ---- live control file
+namespace {
+struct LiveStep { uint64_t frames; std::string names; };
+std::vector<LiveStep> g_liveQueue;
+size_t g_liveRead = 0;          // bytes of the file already read
+uint64_t g_liveEnd = 0;         // game frame when the current live step ends
+std::string g_liveNames;
+
+void poll_live_file() {
+    static const char* path = std::getenv("G2_INPUT_LIVE");
+    if (!path) return;
+    FILE* f = std::fopen(path, "rb");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    long size = std::ftell(f);
+    if (size > (long)g_liveRead) {
+        std::string buf((size_t)(size - (long)g_liveRead), '\0');
+        std::fseek(f, (long)g_liveRead, SEEK_SET);
+        size_t got = std::fread(&buf[0], 1, buf.size(), f);
+        buf.resize(got);
+        size_t lastNl = buf.rfind('\n');
+        if (lastNl != std::string::npos) {
+            g_liveRead += lastNl + 1;
+            size_t pos = 0;
+            while (pos <= lastNl) {
+                size_t e = buf.find('\n', pos);
+                std::string line = buf.substr(pos, e - pos);
+                pos = e + 1;
+                unsigned long long n = 0; char names[128] = {};
+                if (std::sscanf(line.c_str(), "%llu:%127s", &n, names) == 2) g_liveQueue.push_back({n, names});
+            }
+        }
+    }
+    std::fclose(f);
+}
+}  // namespace
+
 void input_set_live(const InputState& s) { g_live = s; }
 
 // Video frame: nothing to do here any more (the live state is already stored).
@@ -82,9 +124,17 @@ void input_game_frame() {
     InputState st = g_live;
     for (const ScriptStep& step : g_script)
         if (g_frame >= step.from && g_frame <= step.to) {
-            apply(st, step.names);
+            apply_names(st, step.names);
             if (g_frame == step.from) std::fprintf(stderr, "[input] frame %llu: script presses %s\n", (unsigned long long)g_frame, step.names.c_str());
         }
+    if (g_frame % 5 == 0) poll_live_file();
+    if (g_frame >= g_liveEnd && !g_liveQueue.empty()) {
+        g_liveEnd = g_frame + g_liveQueue.front().frames;
+        g_liveNames = g_liveQueue.front().names;
+        g_liveQueue.erase(g_liveQueue.begin());
+        std::fprintf(stderr, "[input] frame %llu: live %s for %llu frames\n", (unsigned long long)g_frame, g_liveNames.c_str(), (unsigned long long)(g_liveEnd - g_frame));
+    }
+    if (g_frame < g_liveEnd && g_liveNames != "-") apply_names(st, g_liveNames);
     g_out = st;
 }
 
