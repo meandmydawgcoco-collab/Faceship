@@ -14,8 +14,13 @@
 // added to the file is "frames:names" (hold names for that many game frames,
 // after the previous line has finished), e.g. "90:STICKRIGHT" or "10:A".
 // "frames:-" waits. Combine with G2_LIVE_SHOT to see the picture.
+// G2_INPUT_LIVE_STEP=1: the game pauses whenever the commands run out (and
+// saves the G2_LIVE_SHOT picture then), so whoever is steering has time to look.
 #include "input.h"
 #include "ppc.h"
+#include "gx_render.h"
+#include <SDL3/SDL_timer.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -148,6 +153,22 @@ void input_game_frame() {
             uint32_t a = watch[i].first, n = watch[i].second;
             uint32_t v = n == 1 ? ld8(a) : n == 2 ? ld16(a) : ld32(a);
             if (v != last[i]) { std::fprintf(stderr, "[watch] frame %llu: %08X = %X\n", (unsigned long long)g_frame, a, v); last[i] = v; }
+        }
+    }
+    static const bool step = std::getenv("G2_INPUT_LIVE_STEP") != nullptr;
+    static uint64_t scriptEnd = 0;   // pausing starts once the G2_INPUT_SCRIPT presses are over
+    if (step && !scriptEnd) { scriptEnd = 1; for (const ScriptStep& st2 : g_script) scriptEnd = std::max(scriptEnd, st2.to); }
+    static uint64_t askedAt = 0;   // readback requested: wait one picture, then pause
+    if (step && g_frame > scriptEnd && g_frame >= g_liveEnd && g_liveQueue.empty()) {
+        void live_shot_now(bool idle); void gpu_request_readback();
+        poll_live_file();
+        if (g_liveQueue.empty()) {
+            if (!askedAt) { askedAt = render_stats().readbackCount + 1; gpu_request_readback(); }
+            else if (render_stats().readbackCount >= askedAt) {
+                askedAt = 0;
+                live_shot_now(true);
+                while (g_liveQueue.empty()) { SDL_Delay(10); poll_live_file(); }
+            }
         }
     }
     if (g_frame >= g_liveEnd && !g_liveQueue.empty()) {

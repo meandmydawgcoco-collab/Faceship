@@ -582,9 +582,15 @@ static void log_draw(uint32_t prim, uint32_t count, const Vtx* v) {
         bp[0x40] & 0xFFF, bp[0x41] & 0xFFFF, bp[0xF3] & 0xFFFFFF, v[0].r, v[0].g, v[0].b, v[0].a, z0, z1, bp[0xF5] & 0xFFFFFF, bp[0xF4] & 0xFFFFFF, (bp[0x00] >> 14) & 3, bp[0x20] & 0xFFFFFF, bp[0x21] & 0xFFFFFF);
     for (int i = 0; i < stages; i++) {
         uint32_t tref = (bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0)) & 0xFFF;
-        std::fprintf(stderr, "    stage %d: color %06X alpha %06X  tex map %u%s coord %u, ras %u\n", i,
-            bp[0xC0 + 2 * i] & 0xFFFFFF, bp[0xC1 + 2 * i] & 0xFFFFFF, tref & 7, (tref >> 6) & 1 ? "" : " (off)", (tref >> 3) & 7, (tref >> 7) & 7);
+        std::fprintf(stderr, "    stage %d: color %06X alpha %06X  tex map %u%s coord %u, ras %u  ind %06X\n", i,
+            bp[0xC0 + 2 * i] & 0xFFFFFF, bp[0xC1 + 2 * i] & 0xFFFFFF, tref & 7, (tref >> 6) & 1 ? "" : " (off)", (tref >> 3) & 7, (tref >> 7) & 7,
+            bp[0x10 + i] & 0xFFFFFF);
     }
+    if ((bp[0x00] >> 16) & 7)
+        std::fprintf(stderr, "    indirect: %u stages, iref %06X, scale %06X %06X, mtx %06X %06X %06X / %06X %06X %06X / %06X %06X %06X\n",
+            (bp[0x00] >> 16) & 7, bp[0x27] & 0xFFFFFF, bp[0x25] & 0xFFFFFF, bp[0x26] & 0xFFFFFF,
+            bp[0x06] & 0xFFFFFF, bp[0x07] & 0xFFFFFF, bp[0x08] & 0xFFFFFF, bp[0x09] & 0xFFFFFF, bp[0x0A] & 0xFFFFFF,
+            bp[0x0B] & 0xFFFFFF, bp[0x0C] & 0xFFFFFF, bp[0x0D] & 0xFFFFFF, bp[0x0E] & 0xFFFFFF);
     for (int m = 0; m < 8; m++) {
         uint32_t img0 = bp[m < 4 ? 0x88 + m : 0xA8 + m - 4], img3 = bp[m < 4 ? 0x94 + m : 0xB4 + m - 4];
         bool used = false;

@@ -60,6 +60,7 @@ namespace {
     F(void, UseProgram, (GLuint)) F(GLint, GetUniformLocation, (GLuint, const GLchar*)) \
     F(void, Uniform1i, (GLint, GLint)) F(void, Uniform1ui, (GLint, GLuint)) F(void, Uniform4iv, (GLint, GLsizei, const GLint*)) \
     F(void, Uniform4uiv, (GLint, GLsizei, const GLuint*)) F(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) \
+    F(void, Uniform1uiv, (GLint, GLsizei, const GLuint*)) F(void, Uniform4fv, (GLint, GLsizei, const GLfloat*)) \
     F(void, GenFramebuffers, (GLsizei, GLuint*)) F(void, BindFramebuffer, (GLenum, GLuint)) \
     F(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) F(GLenum, CheckFramebufferStatus, (GLenum)) \
     F(void, BlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)) \
@@ -116,8 +117,9 @@ GLuint g_prog, g_vao, g_vbo, g_ibo, g_white, g_quadVao;
 GLuint g_presentProg, g_copyProg, g_copyFbo, g_readFbo, g_readTex;
 GLint u_constAlpha;
 GLint u_stages, u_stage, u_reg, u_konst, u_swap, u_alpha, u_tex[8], u_ztex, u_zbias;
-struct ProgLocs { GLuint prog; GLint stages, stage, reg, konst, swap, alpha, constAlpha, ztex, zbias; };
-ProgLocs g_progs[2];   // [0] plain TEV, [1] with depth from a z texture
+struct ProgLocs { GLuint prog; GLint stages, stage, reg, konst, swap, alpha, constAlpha, ztex, zbias,
+                  numInd, iref, indSS, indCmd, indMtx, texSize; };
+ProgLocs g_progs[4];   // bit 0: depth from a z texture; bit 1: indirect texturing
 int g_progIdx = -1;
 GLint u_copyFmt, u_copyDepth, u_copyIntensity, u_copyNoAlpha, u_copyRect, u_copySrc;
 GLint u_presentRect;
@@ -158,6 +160,16 @@ uniform uint uAlpha;
 uniform uint uConstAlpha;
 uniform uint uZtex;          // BP 0xF5: z texture format (bits 0-1) and operation (bits 2-3)
 uniform int uZbias;          // BP 0xF4
+#ifdef IND
+// Indirect texturing: a first texture lookup bends the coordinates of later ones (heat haze,
+// water, eye highlights...). Values in units of 1/128 texel, like the hardware.
+uniform int uNumInd;          // GENMODE bits 16-18
+uniform uint uIref;           // BP 0x27: map and coordinate of each indirect stage
+uniform uint uIndSS[2];       // BP 0x25/0x26: coordinate scale of each indirect stage
+uniform uint uIndCmd[16];     // BP 0x10-0x1F: what each TEV stage does with it
+uniform ivec4 uIndMtx[6];     // 3 matrices x 2 rows: (m0, m1, m2, shift)
+uniform vec4 uTexSize[8];     // xy: size of texture map n; zw: coordinate scale of texcoord n (SU_SSIZE/TSIZE)
+#endif
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uTex4; uniform sampler2D uTex5; uniform sampler2D uTex6; uniform sampler2D uTex7;
 
@@ -197,14 +209,64 @@ void main() {
     ivec4 reg[4]; reg[0] = uReg[0]; reg[1] = uReg[1]; reg[2] = uReg[2]; reg[3] = uReg[3];
     ivec4 c0 = ivec4(vC0), c1 = ivec4(vC1);
     ivec4 lastTex = ivec4(0);
+#ifdef IND
+    ivec3 indtex[4]; indtex[0] = ivec3(0); indtex[1] = ivec3(0); indtex[2] = ivec3(0); indtex[3] = ivec3(0);
+    for (int n = 0; n < uNumInd; n++) {
+        int imap = int((uIref >> uint(6 * n)) & 7u), icrd = int((uIref >> uint(6 * n + 3)) & 7u);
+        uint ss = uIndSS[n >> 1] >> uint((n & 1) * 8);
+        vec3 t = tcoord(icrd);
+        ivec2 fx = ivec2(floor(t.xy / t.z * uTexSize[icrd].zw * 128.0));
+        fx = ivec2(fx.x >> int(ss & 15u), fx.y >> int((ss >> 4) & 15u));
+        ivec4 v = ivec4(tsample(imap, vec2(fx) / 128.0 / uTexSize[imap].xy) * 255.0 + 0.5);
+        indtex[n] = v.abg;
+    }
+    ivec2 prevCoord = ivec2(0);
+#endif
     for (int i = 0; i < uStages; i++) {
         uvec4 st = uStage[i];
         uint cenv = st.x, aenv = st.y, tref = st.z;
         uint kc = st.w & 255u, ka = (st.w >> 8) & 255u;
         int map = int(tref & 7u), coord = int((tref >> 3) & 7u); bool texOn = ((tref >> 6) & 1u) != 0u; uint chan = (tref >> 7) & 7u;
         ivec4 texRaw = ivec4(255), rasRaw = ivec4(0);
+#ifdef IND
+        uint icmd = uIndCmd[i];
+        int abump = 0;
+        {
+            int bt = int(icmd & 3u); uint ifmt = (icmd >> 2) & 3u, ibias = (icmd >> 4) & 7u, ibs = (icmd >> 7) & 3u;
+            uint mid = (icmd >> 9) & 15u, isw = (icmd >> 13) & 7u, itw = (icmd >> 16) & 7u; bool fb = ((icmd >> 20) & 1u) != 0u;
+            ivec3 raw = indtex[bt], crd, ab;
+            if (ifmt == 0u) { crd = raw & 255; ab = raw & 0xF8; }
+            else if (ifmt == 1u) { crd = raw & 0x1F; ab = raw & 0xE0; }
+            else if (ifmt == 2u) { crd = raw & 0x0F; ab = raw & 0xF0; }
+            else { crd = raw & 0x07; ab = raw & 0xF8; }
+            int bv = ifmt == 0u ? -128 : 1;
+            if ((ibias & 1u) != 0u) crd.x += bv; if ((ibias & 2u) != 0u) crd.y += bv; if ((ibias & 4u) != 0u) crd.z += bv;
+            if (ibs == 1u) abump = ab.x; else if (ibs == 2u) abump = ab.y; else if (ibs == 3u) abump = ab.z;
+            vec3 t = tcoord(coord);
+            ivec2 fuv = ivec2(floor(t.xy / t.z * uTexSize[coord].zw * 128.0));
+            ivec2 tr = ivec2(0);
+            if (mid >= 1u && mid <= 3u) {
+                int m = int(mid) - 1; ivec4 r0 = uIndMtx[2 * m], r1 = uIndMtx[2 * m + 1];
+                tr = ivec2(r0.x * crd.x + r0.y * crd.y + r0.z * crd.z, r1.x * crd.x + r1.y * crd.y + r1.z * crd.z) >> 3;
+                tr = r0.w >= 0 ? tr >> r0.w : tr << -r0.w;
+            } else if ((mid >= 5u && mid <= 7u) || (mid >= 9u && mid <= 11u)) {
+                int m = int(mid & 3u) - 1; int sh = uIndMtx[2 * m].w;
+                tr = (mid < 8u ? fuv * crd.x : fuv * crd.y) >> 8;
+                tr = sh >= 0 ? tr >> sh : tr << -sh;
+            }
+            ivec2 wr;
+            wr.x = isw == 0u ? fuv.x : isw == 6u ? 0 : (fuv.x & ((256 >> int(isw - 1u)) * 128 - 1));
+            wr.y = itw == 0u ? fuv.y : itw == 6u ? 0 : (fuv.y & ((256 >> int(itw - 1u)) * 128 - 1));
+            ivec2 tc = (fb ? prevCoord : ivec2(0)) + wr + tr;
+            prevCoord = tc;
+            if (texOn) texRaw = ivec4(tsample(map, vec2(tc) / 128.0 / uTexSize[map].xy) * 255.0 + 0.5);
+        }
+        if (chan == 0u) rasRaw = c0; else if (chan == 1u) rasRaw = c1;
+        else if (chan == 5u) rasRaw = ivec4(abump); else if (chan == 6u) rasRaw = ivec4(abump | (abump >> 5));
+#else
         if (texOn) { vec3 t = tcoord(coord); texRaw = ivec4(tsample(map, t.xy / t.z) * 255.0 + 0.5); }
         if (chan == 0u) rasRaw = c0; else if (chan == 1u) rasRaw = c1;
+#endif
         ivec4 tex = swz(texRaw, (aenv >> 2) & 3u), ras = swz(rasRaw, aenv & 3u);
         if (texOn) lastTex = tex;
         ivec3 cin[4]; int ain[4];
@@ -526,6 +588,7 @@ struct GxDrawState {
     GLuint st[64]; GLint reg[16], kon[16]; GLuint sw[16]; GLuint alpha; GLint stages;
     GLuint depthFunc, depthMask, colorMask, blend, cull;   // packed pixel-unit settings
     GLuint constAlpha, ztex; GLint zbias;
+    GLint numInd; GLuint iref, indSS[2], indCmd[16]; GLint indMtx[24]; GLint texSize[32];   // indirect texturing
     GLint sc[4];
     GLuint tex[8], wrap[8], filt[8];
 };
@@ -571,6 +634,29 @@ void gather_state(GxDrawState& d) {
     d.alpha = bp[0xF3] & 0xFFFFFF;
     d.constAlpha = bp[0x42] & 0x1FF;
     d.ztex = ((bp[0xF5] >> 2) & 3) ? (bp[0xF5] & 0xF) : 0;
+    {   // indirect texturing: only gathered when used, so other draws still batch together
+        static const bool noInd = std::getenv("G2_NO_INDIRECT") != nullptr;
+        bool ind = !noInd && ((bp[0x00] >> 16) & 7) != 0;
+        for (int i = 0; i < d.stages && !ind && !noInd; i++) if (bp[0x10 + i] & 0x1FFFFF) ind = true;
+        if (ind) {
+            d.numInd = (GLint)((bp[0x00] >> 16) & 7); if (d.numInd > 4) d.numInd = 4;
+            d.iref = bp[0x27] & 0xFFFFFF; d.indSS[0] = bp[0x25] & 0xFFFF; d.indSS[1] = bp[0x26] & 0xFFFF;
+            for (int i = 0; i < d.stages; i++) d.indCmd[i] = bp[0x10 + i] & 0x1FFFFF;
+            auto s11 = [](uint32_t v) { v &= 0x7FF; return (GLint)((v & 0x400) ? (int)v - 0x800 : (int)v); };
+            for (int m = 0; m < 3; m++) {
+                uint32_t A = bp[0x06 + 3 * m], B = bp[0x07 + 3 * m], C = bp[0x08 + 3 * m];
+                int scale = (int)(((A >> 22) & 3) | ((B >> 22) & 3) << 2 | ((C >> 22) & 3) << 4);
+                GLint* r = &d.indMtx[8 * m];
+                r[0] = s11(A); r[1] = s11(B); r[2] = s11(C); r[3] = 17 - scale;
+                r[4] = s11(A >> 11); r[5] = s11(B >> 11); r[6] = s11(C >> 11); r[7] = 17 - scale;
+            }
+            for (int t = 0; t < 8; t++) {
+                d.texSize[4 * t + 2] = (GLint)(bp[0x30 + 2 * t] & 0xFFFF) + 1;
+                d.texSize[4 * t + 3] = (GLint)(bp[0x31 + 2 * t] & 0xFFFF) + 1;
+            }
+            d.ztex |= 0x100;   // marks "indirect program"
+        }
+    }
     d.zbias = d.ztex ? (int32_t)(bp[0xF4] & 0xFFFFFF) : 0;
     uint32_t zm = bp[0x40];
     d.depthFunc = (zm & 1) ? GL_NEVER + ((zm >> 1) & 7) : GL_ALWAYS;
@@ -593,6 +679,7 @@ void gather_state(GxDrawState& d) {
         uint32_t tref = bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0);
         if ((tref >> 6) & 1) want[tref & 7] = true;
     }
+    for (int n = 0; n < d.numInd; n++) want[(d.iref >> (6 * n)) & 7] = true;
     for (int m = 0; m < 8; m++) {
         d.tex[m] = g_white;
         if (!want[m]) continue;
@@ -604,6 +691,7 @@ void gather_state(GxDrawState& d) {
                   (tlut & 0x3FF) << 9, (tlut >> 10) & 3 };
         if (k.fmt != 8 && k.fmt != 9 && k.fmt != 10) { k.tlutAddr = 0; k.tlutFmt = 0; }
         d.tex[m] = k.addr ? texture_for(k) : g_white;
+        if (d.ztex & 0x100) { d.texSize[4 * m] = (GLint)k.w; d.texSize[4 * m + 1] = (GLint)k.h; }
         d.wrap[m] = (mode0 & 15);
         d.filt[m] = ((mode0 >> 4) & 1) | ((mode0 >> 7) & 1) << 1;
     }
@@ -626,7 +714,7 @@ void set_gl_state(const GxDrawState& d, const GxDrawState* old) {
         else { GL(Enable)(GL_CULL_FACE); GL(FrontFace)(GL_CCW);   /* screen row 0 is at the bottom of our render target, which mirrors the winding: the Wii's clockwise front faces arrive counter-clockwise */ GL(CullFace)(d.cull == 1 ? GL_BACK : d.cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK); }
     }
     if (all || std::memcmp(d.sc, old->sc, sizeof d.sc)) GL(Scissor)(d.sc[0], d.sc[1], d.sc[2], d.sc[3]);
-    int pi = d.ztex ? 1 : 0;
+    int pi = ((d.ztex & 0xFF) ? 1 : 0) | ((d.ztex & 0x100) ? 2 : 0);
     const ProgLocs& L = g_progs[pi];
     bool allU = all || pi != g_progIdx;      // each program keeps its own uniform values
     if (pi != g_progIdx) { g_progIdx = pi; g_prog = L.prog; }
@@ -640,7 +728,14 @@ void set_gl_state(const GxDrawState& d, const GxDrawState* old) {
     if (au || std::memcmp(d.sw, old->sw, sizeof d.sw)) GL(Uniform4uiv)(L.swap, 4, d.sw);
     if (au || d.alpha != old->alpha) GL(Uniform1ui)(L.alpha, d.alpha);
     if (au || d.constAlpha != old->constAlpha) GL(Uniform1ui)(L.constAlpha, d.constAlpha);
-    if (pi == 1) { GL(Uniform1ui)(L.ztex, d.ztex); GL(Uniform1i)(L.zbias, d.zbias); }
+    if (pi & 1) { GL(Uniform1ui)(L.ztex, d.ztex & 0xFF); GL(Uniform1i)(L.zbias, d.zbias); }
+    if (pi & 2) {
+        GL(Uniform1i)(L.numInd, d.numInd); GL(Uniform1ui)(L.iref, d.iref);
+        GL(Uniform1uiv)(L.indSS, 2, d.indSS); GL(Uniform1uiv)(L.indCmd, 16, d.indCmd);
+        GL(Uniform4iv)(L.indMtx, 6, d.indMtx);
+        float ts[32]; for (int i = 0; i < 32; i++) ts[i] = d.texSize[i] ? (float)d.texSize[i] : 1.0f;
+        GL(Uniform4fv)(L.texSize, 8, ts);
+    }
     if (allU) { old = nullptr; all = true; }
     for (int m = 0; m < 8; m++) {
         if (!all && d.tex[m] == old->tex[m] && d.wrap[m] == old->wrap[m] && d.filt[m] == old->filt[m]) continue;
@@ -674,9 +769,10 @@ int pick_scale() {
 bool setup() {
     if (!load_gl()) return false;
     std::fprintf(stderr, "[gpu] OpenGL: %s (%s)\n", (const char*)GL(GetString)(GL_RENDERER), (const char*)GL(GetString)(GL_VERSION));
-    for (int pi = 0; pi < 2; pi++) {
+    for (int pi = 0; pi < 4; pi++) {
         std::string src = kFS;
-        if (pi == 1) src.insert(src.find('\n') + 1, "#define ZTEX 1\n");
+        if (pi & 1) src.insert(src.find('\n') + 1, "#define ZTEX 1\n");
+        if (pi & 2) src.insert(src.find('\n') + 1, "#define IND 1\n");
         GLuint pr = link(kVS, src.c_str());
         if (!pr) return false;
         ProgLocs& L = g_progs[pi];
@@ -686,6 +782,9 @@ bool setup() {
         L.swap = GL(GetUniformLocation)(pr, "uSwap"); L.alpha = GL(GetUniformLocation)(pr, "uAlpha");
         L.constAlpha = GL(GetUniformLocation)(pr, "uConstAlpha");
         L.ztex = GL(GetUniformLocation)(pr, "uZtex"); L.zbias = GL(GetUniformLocation)(pr, "uZbias");
+        L.numInd = GL(GetUniformLocation)(pr, "uNumInd"); L.iref = GL(GetUniformLocation)(pr, "uIref");
+        L.indSS = GL(GetUniformLocation)(pr, "uIndSS"); L.indCmd = GL(GetUniformLocation)(pr, "uIndCmd");
+        L.indMtx = GL(GetUniformLocation)(pr, "uIndMtx"); L.texSize = GL(GetUniformLocation)(pr, "uTexSize");
         GL(UseProgram)(pr);
         for (int i = 0; i < 8; i++) { char n[16]; std::snprintf(n, sizeof n, "uTex%d", i); GL(Uniform1i)(GL(GetUniformLocation)(pr, n), i); }
     }

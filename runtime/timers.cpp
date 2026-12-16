@@ -37,6 +37,22 @@ static int vi_slot() {
     return slot;
 }
 
+// G2_LIVE_SHOT: write the last picture brought back from the graphics chip, and the game frame
+// beside it ("idle" when the game is paused waiting for G2_INPUT_LIVE commands).
+void live_shot_now(bool idle) {
+    static const char* lp = std::getenv("G2_LIVE_SHOT");
+    const RenderStats& rs = render_stats();
+    if (!lp || !rs.readbackXfb || !rs.readbackW || !rs.readbackH) return;
+    std::vector<uint32_t> px(rs.readbackW * rs.readbackH);
+    render_xfb_to_rgba(rs.readbackXfb, rs.readbackW, rs.readbackH, rs.readbackStride, px.data());
+    std::string tmp = std::string(lp) + ".tmp";
+    save_bmp(tmp.c_str(), px.data(), (int)rs.readbackW, (int)rs.readbackH);
+    std::remove(lp); std::rename(tmp.c_str(), lp);
+    if (FILE* f = std::fopen((std::string(lp) + ".txt").c_str(), "w")) {
+        std::fprintf(f, "%llu%s\n", (unsigned long long)input_frame_count(), idle ? " idle" : ""); std::fclose(f);
+    }
+}
+
 static void fire_retrace(Ctx* c) {
     int slot = vi_slot();
     if (slot < 0) return;
@@ -63,15 +79,7 @@ static void fire_retrace(Ctx* c) {
         // Save the picture that was brought back (the game alternates between two TV buffers,
         // and only the one read back holds a current picture).
         static uint64_t savedCount = 0;
-        if (lp && rs.readbackCount != savedCount && rs.readbackXfb && rs.readbackW && rs.readbackH) {
-            savedCount = rs.readbackCount;
-            std::vector<uint32_t> px(rs.readbackW * rs.readbackH);
-            render_xfb_to_rgba(rs.readbackXfb, rs.readbackW, rs.readbackH, rs.readbackStride, px.data());
-            std::string tmp = std::string(lp) + ".tmp";
-            save_bmp(tmp.c_str(), px.data(), (int)rs.readbackW, (int)rs.readbackH);
-            std::remove(lp); std::rename(tmp.c_str(), lp);
-            if (FILE* f = std::fopen((std::string(lp) + ".txt").c_str(), "w")) { std::fprintf(f, "%llu\n", (unsigned long long)input_frame_count()); std::fclose(f); }
-        }
+        if (lp && rs.readbackCount != savedCount) { savedCount = rs.readbackCount; live_shot_now(false); }
     }
     if (g_retraces % 300 == 0)   // every ~5 seconds: a status line for developers
         std::fprintf(stderr, "[status] %llu video frames | GPU: %llu bytes, %llu draws, %llu draw-done, %llu tokens, %llu unknown\n",
