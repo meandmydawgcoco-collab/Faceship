@@ -115,6 +115,28 @@ Keep the extracted folder exactly as Dolphin made it: the program finds `boot.bi
 
 If the frame count keeps going up, the game is running. Press **Ctrl + C** to stop it.
 
+### Controls (Ally X / any Xbox-style controller)
+
+The game thinks it has a Wii Remote with a Nunchuk plugged in.
+
+| Ally X | Wii | What it does in the game |
+|---|---|---|
+| Left stick | Nunchuk stick | move Mario |
+| A | A | jump, confirm |
+| X or LB | B | back / Star Bit shot |
+| B or RT | shake the remote | spin |
+| LT | Z | crouch |
+| RB | C | camera |
+| Right stick | pointer | move the on-screen star pointer |
+| Touch screen / mouse | pointer | point straight at something; tap/left-click = A |
+| Start / Back | + / − | pause menu / − |
+| D-pad | D-pad | camera, menus |
+| Y / R3 | 1 / 2 | |
+
+Keyboard: arrows = move, Space = jump, Shift = spin, X = B, Z, C, Enter = +, Backspace = −, I J K L = D-pad.
+
+**Getting into the game:** on the title screen press **A and X together** (that's A+B on a Wii Remote). On the file screen, move the pointer (right stick or touch) onto a file and press A, answer the questions the same way (point at the button, press A), and the game starts with the opening level.
+
 **Check the graphics code on its own** (no game needed). This draws a few coloured shapes and saves them as `gx_selftest.bmp`:
 
 ```
@@ -135,7 +157,24 @@ $env:G2_LOG_MMIO=1     # list every hardware register the game touches
 $env:G2_LOG_GX=1       # report unknown graphics commands
 $env:G2_ASPECT="4:3"   # turn the game's widescreen mode off
 $env:G2_NO_WINDOW=1    # run without a window
+$env:G2_MEM2_EXTRA_MB=0 # give the game exactly a real Wii's memory (default: 16 MB extra)
+$env:G2_NO_PACING=1    # turn off frame pacing (not recommended)
 ```
+
+**Developer tools** (for testing without anyone holding the controller):
+
+```
+$env:G2_INPUT_SCRIPT="900-905:A+B;1300-1340:@0.3,0.6"   # press buttons / point at x,y on given game frames
+$env:G2_DUMP_THREADS=1   # every 5 s, show what each game thread is waiting for
+$env:G2_RENDER_THREADS=4 # how many CPU cores draw the picture (default: all but one)
+$env:G2_TRACE_ONCE=1     # functions listed in config/SB4E01/trace.txt: print the first time each runs
+$env:G2_TRACE_FAILS=1    # ... or print only calls that return 0
+build\galaxy2.exe --interp-selftest main.dol   # compare the translated code with the built-in interpreter
+```
+
+If the game ever stops making new frames for 5 seconds, a `[watchdog]` line says where it is stuck.
+
+Your save file lives in `%LOCALAPPDATA%\Galaxy2Recomp\nand\title\00010000\53423445\data`.
 
 ## 7. Glossary
 

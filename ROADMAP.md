@@ -33,12 +33,20 @@ The game now boots through the whole Wii OS, starts its own engine, and runs its
 - Next, in order: texture copies from the screen (used for effects); fog; then move the drawing to the GPU (Vulkan / Direct3D 12) for full speed, plus 16:9.
 - **16:9 widescreen:** widen the projection matrix, and anchor the HUD to the screen edges instead of stretching it.
 - Higher internal resolution and 60 fps vsync on the Ally X's 1080p / 120 Hz screen.
-- Goal: the title screen appears in a window.
+- ✅ Title screen, file select and the opening level run in a window (CPU drawing, spread over all cores). Speed on the dev PC: ~45-60 frames/s on menus, ~30 in the opening level.
+- ✅ Display lists the game records into memory (CPU FIFO "not linked" mode) are stored, not drawn.
 
 ## Milestone 5: Audio
 - DSP audio (AX) mixed on the CPU and sent to SDL3 audio.
 
-## Milestone 6: Controls for the ROG Xbox Ally X
+## ✅ Milestone 5½: From power-on to the first level (done, 15 Dec 2026)
+- Code the game loads at run time (the HOME-menu module) runs through a built-in PowerPC interpreter (`runtime/interp.cpp`), checked against the translated code on 10,385 functions.
+- Title → file select → new save (Mii/character icon, confirm) → opening level, with Mario reacting to the jump button.
+- Saves: `/dev/es` tells the game its save folder; `/tmp` exists like on a Wii.
+- **MEM2 gets 16 MB more than a real Wii** (`G2_MEM2_EXTRA_MB`). With the exact amount, one memory pool ran 1.4 MB short when the world-map data loaded. Why it needs more here than on a console is not understood yet; worth checking against Dolphin one day.
+- Threads now start with interrupts on, and the video frame waits for the main thread (frame pacing), so loading threads always get CPU time.
+
+## Milestone 6: Controls for the ROG Xbox Ally X (done, see GUIDE.md for the button map)
 - The Wii Remote + Nunchuk turn into the Xbox-style gamepad through SDL3:
   - Left stick → Nunchuk stick (move Mario)
   - A → jump, B / RT → spin, LT → crouch (Z)
