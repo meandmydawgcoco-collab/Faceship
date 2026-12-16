@@ -134,11 +134,21 @@ void poll_live_file() {
                         continue;
                     }
                 }
-                {   // "!find XXXXXXXX": list (up to 16) word-aligned places in main memory holding this word
-                    unsigned v = 0;
-                    if (std::sscanf(line.c_str(), "!find %x", &v) == 1) {
+                {   // "!poke addr XXXXXXXX": write one word of guest memory (e.g. to give lives while testing)
+                    unsigned a = 0, v = 0;
+                    if (std::sscanf(line.c_str(), "!poke %x %x", &a, &v) == 2 && a >= 0x80000000u && a < 0x81800000u) {
+                        st32(a, v);
+                        std::fprintf(stderr, "[poke] %08X = %08X\n", a, v);
+                        continue;
+                    }
+                }
+                {   // "!find XXXXXXXX [from]": list (up to 16) word-aligned places in main memory holding
+                    // this word, starting at address "from" (to see past the first 16)
+                    unsigned v = 0, from = 0x80000000u;
+                    if (std::sscanf(line.c_str(), "!find %x %x", &v, &from) >= 1) {
                         int hits = 0;
-                        for (uint32_t a = 0x80000000u; a < 0x81800000u && hits < 16; a += 4)
+                        if (from < 0x80000000u || from >= 0x81800000u) from = 0x80000000u;
+                        for (uint32_t a = from & ~3u; a < 0x81800000u && hits < 16; a += 4)
                             if (ld32(a) == v) { std::fprintf(stderr, "[find] %08X at %08X\n", v, a); hits++; }
                         std::fprintf(stderr, "[find] %d found\n", hits);
                         continue;

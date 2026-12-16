@@ -132,6 +132,7 @@ static std::vector<TraceFrame> g_traceStack;
 #include <unordered_set>
 #include "input.h"
 static bool g_traceOnce = std::getenv("G2_TRACE_ONCE") != nullptr;
+static thread_local std::vector<uint32_t> g_traceR4;   // r4 at entry: often where a result is written
 void trace_enter(uint32_t addr, const char* name, Ctx* c) {
     if (g_traceOnce) {
         static std::unordered_set<uint32_t> seen;
@@ -166,6 +167,7 @@ void trace_enter(uint32_t addr, const char* name, Ctx* c) {
             for (uint32_t o : peek) std::fprintf(stderr, " [r3+%X]=%X", o, ld32(c->r[3] + o));
     }
     std::fprintf(stderr, "\n");
+    g_traceR4.push_back(c->r[4]);
     g_traceDepth++;
 }
 void trace_exit(uint32_t addr, const char* name, Ctx* c) {
@@ -179,5 +181,12 @@ void trace_exit(uint32_t addr, const char* name, Ctx* c) {
         return;
     }
     g_traceDepth--;
-    std::fprintf(stderr, "[trace]%*s< %s = %08X\n", g_traceDepth * 2, "", name, c->r[3]);
+    // result: r3, f1, and the three floats at the r4 the call was given (an output vector, if it had one)
+    uint32_t r4 = 0; if (!g_traceR4.empty()) { r4 = g_traceR4.back(); g_traceR4.pop_back(); }
+    std::fprintf(stderr, "[trace]%*s< %s = %08X f1 %g", g_traceDepth * 2, "", name, c->r[3], c->f[1].ps0);
+    if (r4 >= 0x80000000u && r4 < 0x817FFFF0u) {
+        float v[3]; for (int i = 0; i < 3; i++) { uint32_t u = ld32(r4 + 4 * i); std::memcpy(&v[i], &u, 4); }
+        std::fprintf(stderr, " [r4 after] %g %g %g", v[0], v[1], v[2]);
+    }
+    std::fprintf(stderr, "\n");
 }
