@@ -51,7 +51,16 @@ void audio_out_push(const int16_t* lr, int frames, int rate) {
     if (!g_rate && !open_device(rate)) { g_failed = true; return; }
     if (g_wav) {
         std::lock_guard<std::mutex> lk(g_lock);
-        if (g_wav) { std::fwrite(lr, 4, frames, g_wav); g_wavBytes += frames * 4; }
+        if (g_wav) {
+            std::fwrite(lr, 4, frames, g_wav);
+            uint32_t before = g_wavBytes; g_wavBytes += frames * 4;
+            // about once a second, fix the sizes in the header so the file plays even if the game is closed abruptly
+            if (before / (uint32_t)(rate * 4) != g_wavBytes / (uint32_t)(rate * 4)) {
+                long at = std::ftell(g_wav);
+                std::fseek(g_wav, 0, SEEK_SET); wav_header(g_wav, rate, g_wavBytes);
+                std::fseek(g_wav, at, SEEK_SET); std::fflush(g_wav);
+            }
+        }
     }
     if (!g_stream) return;
     // Keep the delay short: if more than ~120 ms is waiting, drop this block.

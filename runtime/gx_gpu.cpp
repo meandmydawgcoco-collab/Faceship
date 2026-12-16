@@ -1095,6 +1095,12 @@ void gpu_frame_done() {
     g_stateDirty = true;   // textures are checked again each frame
     if (g_presentHook) g_presentHook();
     extern uint64_t g_nsVerts, g_nsPack, g_nsSubmit, g_vertsDone;
+    if (kGpuStats && g_frame % 300 == 0) {   // real speed: TV pictures per second over the last 300
+        static uint64_t lastNs = 0;
+        uint64_t t = SDL_GetTicksNS();
+        if (lastNs) std::fprintf(stderr, "[gpu] speed: %.1f pictures per second\n", 300.0 * 1e9 / (double)(t - lastNs));
+        lastNs = t;
+    }
     if (std::getenv("G2_GPU_STATS") && g_frame % 300 == 0)
         std::fprintf(stderr, "[gpu] per frame: %.0f vertices, maths %.2f ms, packing %.2f ms, handing over %.2f ms\n",
                      g_vertsDone / 300.0, g_nsVerts / 300e6, g_nsPack / 300e6, g_nsSubmit / 300e6), g_nsVerts = g_nsPack = g_nsSubmit = g_vertsDone = 0;
