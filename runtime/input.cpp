@@ -17,6 +17,7 @@
 // G2_INPUT_LIVE_STEP=1: the game pauses whenever the commands run out (and
 // saves the G2_LIVE_SHOT picture then), so whoever is steering has time to look.
 #include "input.h"
+#include "menu.h"
 #include "ppc.h"
 #include "gx_render.h"
 void gx_request_log();
@@ -124,6 +125,13 @@ void poll_live_file() {
                     continue;
                 }
                 if (line.rfind("!mv", 0) == 0) { g_liveQueue.push_back({0, line}); continue; }   // applied in turn
+                if (line.rfind("!menu ", 0) == 0) {   // "!menu open|up|down|left|right|a|b|lb|rb": drive the PC menu
+                    std::string k = line.substr(6);
+                    static const std::pair<const char*, MenuKey> keys[] = {{"open", MK_TOGGLE}, {"up", MK_UP}, {"down", MK_DOWN}, {"left", MK_LEFT},
+                        {"right", MK_RIGHT}, {"a", MK_ACCEPT}, {"b", MK_BACK}, {"lb", MK_TAB_PREV}, {"rb", MK_TAB_NEXT}};
+                    for (auto& kk : keys) if (k == kk.first) menu_key(kk.second);
+                    continue;
+                }
                 {   // "!peek addr count": print guest memory words (hex and as floats)
                     unsigned a = 0, cnt = 0;
                     if (std::sscanf(line.c_str(), "!peek %x %u", &a, &cnt) == 2 && a >= 0x80000000u && a < 0x81800000u) {

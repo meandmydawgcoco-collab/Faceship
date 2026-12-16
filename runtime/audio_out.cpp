@@ -8,6 +8,8 @@
 static SDL_AudioStream* g_stream = nullptr;
 static int g_rate = 0;
 static bool g_failed = false, g_muted = false;
+static float g_volume = 1.0f;   // the PC menu's volume
+void audio_out_set_volume(float v) { g_volume = v; if (g_stream) SDL_SetAudioStreamGain(g_stream, v); }
 static FILE* g_wav = nullptr;
 static uint32_t g_wavBytes = 0;
 static std::mutex g_lock;
@@ -41,6 +43,7 @@ static bool open_device(int rate) {
     SDL_AudioSpec spec{ SDL_AUDIO_S16, 2, rate };
     g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
     if (!g_stream) { std::fprintf(stderr, "[audio] could not open the sound device: %s\n", SDL_GetError()); return false; }
+    SDL_SetAudioStreamGain(g_stream, g_volume);
     SDL_ResumeAudioStreamDevice(g_stream);
     std::fprintf(stderr, "[audio] playing at %d Hz\n", rate);
     return true;

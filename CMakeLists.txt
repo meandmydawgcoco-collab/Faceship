@@ -53,12 +53,13 @@ add_executable(galaxy2
   runtime/gx_texture.cpp
   runtime/selftest.cpp
   runtime/audio.cpp
+  runtime/menu.cpp
   ${GEN_FILES})
 target_include_directories(galaxy2 PRIVATE runtime "${GENERATED_DIR}")
 if(G2_WINDOW)
   target_sources(galaxy2 PRIVATE runtime/window.cpp runtime/gx_gpu.cpp runtime/audio_out.cpp)
   if(WIN32)
-    target_link_libraries(galaxy2 PRIVATE winmm)
+    target_link_libraries(galaxy2 PRIVATE winmm gdi32)
   endif()
   target_link_libraries(galaxy2 PRIVATE SDL3::SDL3-static)
 else()

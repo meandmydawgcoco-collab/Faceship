@@ -8,6 +8,9 @@
 #include "gx.h"
 #include "gx_render.h"
 #include "window.h"
+#include "menu.h"
+#include <filesystem>
+#include <ctime>
 #include <chrono>
 #include <cstdio>
 #include <thread>
@@ -22,7 +25,14 @@ static uint64_t g_retraces = 0;
 static bool g_decArmed;
 static Clock::time_point g_decDeadline;
 static void fire_decrementer(Ctx* c);
-static const auto kFrame = std::chrono::nanoseconds(16683350);   // 59.94 Hz
+static const auto kFrameWii = std::chrono::nanoseconds(16683350);   // 59.94 Hz
+// One video frame; shorter or longer when the PC menu's "Game speed" is not 100%.
+static Clock::duration frame_len() {
+    int sp = settings().gameSpeed;
+    return sp == 100 || sp <= 0 ? Clock::duration(kFrameWii) : Clock::duration(std::chrono::nanoseconds(16683350LL * 100 / sp));
+}
+#define kFrame frame_len()
+static bool g_paused = false;
 
 // Find which interrupt slot the game put its video handler in.
 static int vi_slot() {
@@ -48,6 +58,24 @@ void live_shot_now(bool idle) {
     std::string tmp = std::string(lp) + ".tmp";
     save_bmp(tmp.c_str(), px.data(), (int)rs.readbackW, (int)rs.readbackH);
     std::remove(lp); std::rename(tmp.c_str(), lp);
+    {   // with the PC menu or on-screen displays showing: also <shot>_menu.bmp, 1280x720 with them on top
+        const int W = 1280, H = 720;
+        bool changed;
+        const uint32_t* ov = menu_overlay(W, H, &changed);
+        std::string mp = std::string(lp) + "_menu.bmp";
+        if (ov) {
+            std::vector<uint32_t> big((size_t)W * H);
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                uint32_t s = px[(size_t)(y * rs.readbackH / H) * rs.readbackW + x * rs.readbackW / W];   // 0xRRGGBBAA
+                uint32_t o = ov[(size_t)y * W + x];                                                     // bytes R,G,B,A premultiplied
+                uint32_t ia = 255 - (o >> 24);
+                uint32_t r = (o & 255) + ((s >> 24) & 255) * ia / 255, g = ((o >> 8) & 255) + ((s >> 16) & 255) * ia / 255,
+                         b = ((o >> 16) & 255) + ((s >> 8) & 255) * ia / 255;
+                big[(size_t)y * W + x] = (std::min(r, 255u) << 24) | (std::min(g, 255u) << 16) | (std::min(b, 255u) << 8) | 255u;
+            }
+            save_bmp(mp.c_str(), big.data(), W, H);
+        } else std::remove(mp.c_str());
+    }
     {   // G2_SHOT_RANGE=a-b[,c-d...]: also keep a numbered copy (rb_FRAME.bmp) of each picture in these game frames
         static const char* rg = std::getenv("G2_SHOT_RANGE");
         unsigned long long fr = (unsigned long long)input_frame_count();
@@ -76,7 +104,27 @@ static void fire_retrace(Ctx* c) {
     // Raise "display interrupt 0" in the VI registers so the handler sees why it was called.
     mmio_poke32(0xCC002030, mmio_peek32(0xCC002030) | 0x80000000u);
     g_retraces++;
+    menu_video_frame(g_gxStats.drawDones);
     window_present();
+    {   // the PC menu's "Take a screenshot": the next picture brought back from the graphics chip
+        static bool want = false; static uint64_t count = 0;
+        const RenderStats& rs = render_stats();
+        void gpu_request_readback(); bool gpu_active();
+        if (menu_take_screenshot_request()) { want = true; count = rs.readbackCount; gpu_request_readback(); }
+        uint32_t xfb = gpu_active() ? rs.readbackXfb : rs.lastXfb, w = gpu_active() ? rs.readbackW : rs.lastXfbWidth,
+                 h = gpu_active() ? rs.readbackH : rs.lastXfbHeight, st = gpu_active() ? rs.readbackStride : rs.lastXfbStride;
+        if (want && (!gpu_active() || rs.readbackCount != count) && xfb && w && h) {
+            want = false;
+            std::vector<uint32_t> px((size_t)w * h);
+            render_xfb_to_rgba(xfb, w, h, st, px.data());
+            std::string dir = menu_screenshot_dir();
+            std::error_code ec; std::filesystem::create_directories(dir, ec);
+            std::time_t t = std::time(nullptr); char name[64];
+            std::strftime(name, sizeof name, "galaxy2_%Y%m%d_%H%M%S.bmp", std::localtime(&t));
+            save_bmp((dir + name).c_str(), px.data(), (int)w, (int)h);
+            menu_message("Screenshot saved");
+        }
+    }
     {   // G2_LOG_AT=N: describe every draw of the picture made at game frame N (like "!log")
         static const char* la = std::getenv("G2_LOG_AT");
         static bool done = false;
@@ -143,7 +191,7 @@ static Clock::time_point g_switchTime;
 static bool g_holding;
 static bool pacing_hold(Clock::time_point now) {
     static bool off = std::getenv("G2_NO_PACING") != nullptr;
-    if (off) return false;
+    if (off || !settings().pacing) return false;
     uint32_t cur = ld32(0x800000E4);
     if (cur != g_lastCur) { g_lastCur = cur; g_switchTime = now; }
     if (!g_mainThread) {
@@ -196,7 +244,7 @@ extern volatile uint32_t g_lastEnabledPollLr;
 bool events_in_interrupt();
 static void watchdog_check() {
     static uint64_t lastCount = 0; static auto lastChange = Clock::now(); static int reports = 0;
-    if (g_retraces != lastCount) { lastCount = g_retraces; lastChange = Clock::now(); return; }
+    if (g_retraces != lastCount || g_paused) { lastCount = g_retraces; lastChange = Clock::now(); return; }
     if (reports >= 3 || Clock::now() - lastChange < std::chrono::seconds(5)) return;
     lastChange = Clock::now(); reports++;
     Ctx* c = g_lastPollCtx;
@@ -219,6 +267,19 @@ static void clock_thread() {
         if (next > now) std::this_thread::sleep_until(std::min(next, now + std::chrono::milliseconds(4)));
         if (Clock::now() >= next) events_kick();
     }
+}
+
+// The PC menu pauses the game: afterwards the video frames, OS alarms and the game's
+// clock carry on from where they were, as if no time had passed.
+void timers_pause(bool on) {
+    static Clock::time_point t0;
+    if (on) { g_paused = true; t0 = Clock::now(); return; }
+    auto d = Clock::now() - t0;
+    g_nextRetrace += d;
+    if (g_decArmed) g_decDeadline += d;
+    extern int64_t g_pausedNs;
+    g_pausedNs += std::chrono::duration_cast<std::chrono::nanoseconds>(d).count();
+    g_paused = false;
 }
 
 static struct InstallTimers {

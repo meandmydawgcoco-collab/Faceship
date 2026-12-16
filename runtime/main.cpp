@@ -3,6 +3,7 @@
 // Milestone 1: loads main.dol into memory, sets up the CPU the way the Wii's
 // boot code would, and calls the game's entry point. Without graphics, disc and
 // controller support yet, it stops as soon as the game touches real hardware.
+#include "menu.h"
 #include "ppc.h"
 #include "func_table.h"
 #include "dol_layout.h"
@@ -27,6 +28,7 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     timeBeginPeriod(1);   // 1 ms timer precision: short waits must not round up to 16 ms
 #endif
+    settings_load_and_apply_env();   // galaxy2_settings.ini (the PC menu's settings)
     if (argc >= 2 && std::string(argv[1]) == "--gx-selftest") {
         g_phys = (uint8_t*)std::calloc(1, 0x20000000);
         if (argc >= 3 && std::string(argv[2]) == "--gpu") {   // same pictures, drawn by the graphics chip

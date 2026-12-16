@@ -31,6 +31,8 @@
 #include <condition_variable>
 #include <thread>
 #include <atomic>
+#include <functional>
+static std::string g_desc;   // renderer description for the PC menu
 
 namespace fs = std::filesystem;
 const uint8_t* tex_tmem_ptr(uint32_t tmemAddr);   // gx_texture.cpp
@@ -115,6 +117,7 @@ const int EFB_W = 640, EFB_H = 528;
 GLuint g_efbFbo, g_efbColor, g_efbDepth;
 GLuint g_prog, g_vao, g_vbo, g_ibo, g_white, g_quadVao;
 GLuint g_presentProg, g_copyProg, g_copyFbo, g_readFbo, g_readTex;
+static GLuint g_overlayProg = 0; static GLint u_overlayRect = -1;
 GLint u_constAlpha;
 GLint u_stages, u_stage, u_reg, u_konst, u_swap, u_alpha, u_tex[8], u_ztex, u_zbias;
 struct ProgLocs { GLuint prog; GLint stages, stage, reg, konst, swap, alpha, constAlpha, ztex, zbias,
@@ -361,6 +364,11 @@ const char* kPresentFS = R"(#version 330 core
 in vec2 vUV; out vec4 oColor; uniform sampler2D uSrc;
 void main() { oColor = vec4(texture(uSrc, vec2(vUV.x, 1.0 - vUV.y)).rgb, 1.0); }
 )";
+// The PC menu / on-screen displays: a premultiplied-alpha picture laid over the game.
+const char* kOverlayFS = R"(#version 330 core
+in vec2 vUV; out vec4 oColor; uniform sampler2D uSrc;
+void main() { oColor = texture(uSrc, vec2(vUV.x, 1.0 - vUV.y)); }
+)";
 // EFB -> texture copies: 0 = colour, 1 = intensity (the Wii's Y formula), 2 = depth.
 const char* kCopyFS = R"(#version 330 core
 // EFB -> texture copies. The result is stored the way the game will read it
@@ -466,6 +474,7 @@ fs::path g_dumpDir;
 
 void scan_pack() {
     fs::path dir;
+    if (std::getenv("G2_NO_TEXTURE_PACK")) return;   // turned off in the PC menu
     if (const char* d = std::getenv("G2_TEXTURE_DIR")) dir = d;
     else {
         const char* base = SDL_GetBasePath();
@@ -792,6 +801,7 @@ bool setup() {
     }
     g_prog = g_progs[0].prog; g_progIdx = 0;
     g_presentProg = link(kQuadVS, kPresentFS);
+    g_overlayProg = link(kQuadVS, kOverlayFS);
     g_copyProg = link(kQuadVS, kCopyFS);
     if (!g_prog || !g_presentProg || !g_copyProg) return false;
     u_stages = GL(GetUniformLocation)(g_prog, "uStages"); u_stage = GL(GetUniformLocation)(g_prog, "uStage");
@@ -803,6 +813,7 @@ bool setup() {
     u_copyFmt = GL(GetUniformLocation)(g_copyProg, "uFmt"); u_copyDepth = GL(GetUniformLocation)(g_copyProg, "uDepth");
     u_copyIntensity = GL(GetUniformLocation)(g_copyProg, "uIntensity"); u_copyNoAlpha = GL(GetUniformLocation)(g_copyProg, "uNoAlpha"); u_copyRect = GL(GetUniformLocation)(g_copyProg, "uRect");
     u_presentRect = GL(GetUniformLocation)(g_presentProg, "uRect");
+    u_overlayRect = g_overlayProg ? GL(GetUniformLocation)(g_overlayProg, "uRect") : -1;
     GL(UseProgram)(g_copyProg); GL(Uniform1i)(GL(GetUniformLocation)(g_copyProg, "uSrc"), 0);
     GL(UseProgram)(g_presentProg); GL(Uniform1i)(GL(GetUniformLocation)(g_presentProg, "uSrc"), 0);
 
@@ -853,6 +864,7 @@ bool setup() {
     scan_pack();
     if (GL(GetError)() != GL_NO_ERROR) std::fprintf(stderr, "[gpu] note: OpenGL reported an error during setup\n");
     std::fprintf(stderr, "[gpu] drawing on the graphics chip at %dx%d (%dx the Wii's resolution)\n", EFB_W * g_scale, EFB_H * g_scale, g_scale);
+    {   char b[256]; std::snprintf(b, sizeof b, "%s, %dx%d (%dx)", (const char*)GL(GetString)(GL_RENDERER), EFB_W * g_scale, EFB_H * g_scale, g_scale); g_desc = b; }
     return true;
 }
 }  // namespace
@@ -1038,6 +1050,52 @@ bool gpu_efb_copy(uint32_t ctrl) {
 // ---------------------------------------------------------------- showing pictures
 // On a thread of its own with a second (shared) OpenGL context: waiting for the
 // screen to refresh then never holds up drawing.
+// ---- the PC menu laid over the picture (menu.cpp draws it; whichever thread shows pictures uploads it)
+static std::mutex g_ovMx;
+static std::vector<uint32_t> g_ovPx;
+static int g_ovW = 0, g_ovH = 0;
+static bool g_ovOn = false, g_ovDirty = false;
+static GLuint g_ovTex = 0;
+static std::atomic<int> g_wantVsync{-1};
+void gpu_set_overlay(const uint32_t* px, int w, int h) {
+    std::lock_guard<std::mutex> lk(g_ovMx);
+    if (!px || w <= 0 || h <= 0) { g_ovOn = false; return; }
+    g_ovPx.assign(px, px + (size_t)w * h); g_ovW = w; g_ovH = h; g_ovOn = true; g_ovDirty = true;
+}
+void gpu_set_vsync(bool on) { g_wantVsync = on ? 1 : 0; }
+static void apply_vsync() {   // on the thread that swaps
+    static int have = -2;
+    int want = g_wantVsync;
+    if (want >= 0 && want != have) { SDL_GL_SetSwapInterval(want); have = want; }
+}
+static void draw_overlay(GLuint vao, int winW, int winH) {
+    std::lock_guard<std::mutex> lk(g_ovMx);
+    if (!g_ovOn || !g_overlayProg) return;
+    if (!g_ovTex) {
+        GL(GenTextures)(1, &g_ovTex);
+        GL(BindTexture)(GL_TEXTURE_2D, g_ovTex);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        GL(TexParameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g_ovDirty = true;
+    }
+    GL(ActiveTexture)(GL_TEXTURE0);
+    GL(BindTexture)(GL_TEXTURE_2D, g_ovTex);
+    if (g_ovDirty) {
+        GL(PixelStorei)(GL_UNPACK_ALIGNMENT, 4);
+        GL(TexImage2D)(GL_TEXTURE_2D, 0, GL_RGBA8, g_ovW, g_ovH, 0, GL_RGBA, GL_UNSIGNED_BYTE, g_ovPx.data());
+        g_ovDirty = false;
+    }
+    GL(Viewport)(0, 0, winW, winH);
+    GL(Enable)(GL_BLEND); GL(BlendEquation)(GL_FUNC_ADD); GL(BlendFunc)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    GL(UseProgram)(g_overlayProg);
+    GL(Uniform4f)(u_overlayRect, 0, 0, 1, 1);
+    if (vao) GL(BindVertexArray)(vao);
+    GL(DrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+    GL(Disable)(GL_BLEND);
+}
+
 static std::mutex g_presMx;
 static std::condition_variable g_presCv;
 static GLsync g_presFence = nullptr;
@@ -1077,6 +1135,8 @@ void gpu_present_thread_start(void (*bind)(), void (*swap)(), void (*size)(int*,
             if (f) { GL(ClientWaitSync)(f, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); GL(DeleteSync)(f); }
             int w = 1, h = 1; float a = 4.0f / 3.0f; size(&w, &h, &a);
             present_draw(vao, w, h, a);
+            draw_overlay(vao, w, h);
+            apply_vsync();
             swap();
         }
     }).detach();
@@ -1130,4 +1190,18 @@ void gpu_present(int winW, int winH, float aspect) {
         GL(BindTexture)(GL_TEXTURE_2D, g_xfb.tex);
         quad_pass(g_presentProg, u_presentRect, 0, 0, 1, 1);
     }
+    draw_overlay(0, winW, winH);
+    apply_vsync();
+    g_stateDirty = true;
 }
+// Show the last picture again (with the current overlay): the game is paused under the menu.
+void gpu_request_present() {
+    if (g_presThreaded) {
+        std::lock_guard<std::mutex> lk(g_presMx);
+        g_presNew = true; g_presCv.notify_one();
+    } else if (g_presentHook) {
+        void gx_after_commands(std::function<void()> fn);
+        gx_after_commands([] { g_presentHook(); });
+    }
+}
+std::string gpu_describe() { return g_active ? g_desc : std::string("CPU renderer"); }

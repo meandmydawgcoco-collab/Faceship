@@ -51,11 +51,12 @@ void trap_(Ctx*, uint32_t pc, uint32_t to, uint32_t a, uint32_t b) {
     if (hit) { std::fprintf(stderr, "[runtime] trap at 0x%08X\n", pc); std::abort(); }
 }
 
+int64_t g_pausedNs = 0;   // time spent paused under the PC menu (timers.cpp): the game's clock skips it
 uint32_t mftb_(Ctx*, int upper) {
     // Wii time base ticks at 60.75 MHz (bus clock / 4).
     using namespace std::chrono;
     static const auto t0 = steady_clock::now();
-    uint64_t ns = (uint64_t)duration_cast<nanoseconds>(steady_clock::now() - t0).count();
+    uint64_t ns = (uint64_t)(duration_cast<nanoseconds>(steady_clock::now() - t0).count() - g_pausedNs);
     uint64_t tb = ns * 6075 / 100000;
     return upper ? (uint32_t)(tb >> 32) : (uint32_t)tb;
 }

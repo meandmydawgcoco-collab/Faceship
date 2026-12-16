@@ -24,3 +24,7 @@ void gpu_headless_bind() {}
 GpuVtx* gpu_begin_draw(int, int, uint32_t**, uint32_t*) { return nullptr; }
 void gpu_state_dirty() {}
 void gpu_present_thread_start(void (*)(), void (*)(), void (*)(int*, int*, float*)) {}
+#include <string>
+void window_apply_settings() {}
+std::string gpu_describe() { return "CPU renderer"; }
+void timers_pause(bool) {}

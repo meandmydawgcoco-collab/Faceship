@@ -46,3 +46,7 @@ void gpu_state_dirty();                      // a pixel-unit register changed
 // Show pictures from a thread of its own: bind makes its (shared) context
 // current, swap shows the window, size reports the window size and aspect.
 void gpu_present_thread_start(void (*bind)(), void (*swap)(), void (*size)(int*, int*, float*));
+// The PC menu: an RGBA picture (premultiplied alpha) laid over the game, or nullptr for none.
+void gpu_set_overlay(const uint32_t* px, int w, int h);
+void gpu_request_present();                  // show the last picture again (paused under the menu)
+void gpu_set_vsync(bool on);                 // applied by the thread that shows pictures

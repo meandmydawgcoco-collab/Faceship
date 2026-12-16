@@ -20,6 +20,7 @@
 #include "ppc.h"
 #include "input.h"
 #include "game_symbols.h"
+#include "menu.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -148,6 +149,7 @@ HLE(KPADReadEx) {
             call_game(c, SYM_extensionCallback__4WPadFll, 0, 1);   // WPAD_DEV_FREESTYLE = Nunchuk
         }
     }
+    menu_game_tick(c);
     debug_player(c);
     update_frame();
     for (uint32_t i = 0; i < 0xF0; i += 4) st32(buf + i, 0);
