@@ -13,10 +13,12 @@
 #include "gx_render.h"
 #include "gx_texture.h"
 #include "raster_pool.h"
+#include "gx_gpu.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <vector>
 
 namespace {
 // ---------------------------------------------------------------- GPU state
@@ -60,6 +62,7 @@ struct Vtx {
     float raw[8][2];            // texture coordinates as sent by the game
     int texMtx[8];              // per-vertex texture matrix index (-1 = use the register)
     float nx, ny, nz;           // normal (model space)
+    float gpos[4], gclip[2];    // for the GPU renderer: OpenGL clip position, distances to near/far
     uint8_t vcol[2][4];         // colours as sent with the vertex
     bool haveCol[2];
     bool valid;
@@ -276,12 +279,21 @@ void transform(Vtx& v, int pnIdx) {
     float cx, cy, cz, cw;
     if (xfReg[0x26] == 0) { cx = p[0] * x + p[1] * z; cy = p[2] * y + p[3] * z; cz = p[4] * z + p[5]; cw = -z; }
     else                  { cx = p[0] * x + p[1];     cy = p[2] * y + p[3];     cz = p[4] * z + p[5]; cw = 1.0f; }
-    if (cw <= 1e-6f) { v.valid = false; return; }          // behind the camera (no clipping yet)
-    v.invW = 1.0f / cw;
-    texgen(v);
-    float nx = cx / cw, ny = cy / cw, nz = cz / cw;
     float wd = f_of(xfReg[0x1A]), ht = f_of(xfReg[0x1B]), zr = f_of(xfReg[0x1C]);
     float xo = f_of(xfReg[0x1D]), yo = f_of(xfReg[0x1E]), fz = f_of(xfReg[0x1F]);
+    {   // GPU: the viewport as a clip-space transform (EFB row 0 = bottom of the render target)
+        const float W = (float)EFB_W, H = (float)EFB_H, Z = 16777215.0f;
+        v.gpos[0] = (2.0f * wd / W) * cx + (2.0f * (xo - 342.0f) / W - 1.0f) * cw;
+        v.gpos[1] = (2.0f * ht / H) * cy + (2.0f * (yo - 342.0f) / H - 1.0f) * cw;
+        v.gpos[2] = (2.0f * zr / Z) * cz + (2.0f * fz / Z - 1.0f) * cw;
+        v.gpos[3] = cw;
+        v.gclip[0] = cz + cw;   // the Wii keeps -w <= z <= 0
+        v.gclip[1] = -cz;
+    }
+    texgen(v);
+    if (cw <= 1e-6f) { v.valid = false; return; }          // behind the camera (CPU renderer: no clipping yet)
+    v.invW = 1.0f / cw;
+    float nx = cx / cw, ny = cy / cw, nz = cz / cw;
     v.x = xo - 342.0f + wd * nx;
     v.y = yo - 342.0f + ht * ny;
     // The Wii maps depth to 0..16777215 as farZ + zRange * ndcZ; keep it as 0..1.
@@ -527,9 +539,39 @@ void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
 
 // ---------------------------------------------------------------- EFB -> XFB copy
 uint8_t clamp8(float v) { return (uint8_t)std::clamp(v, 0.0f, 255.0f); }
+void efb_copy_software(uint32_t ctrl);
 
 void efb_copy(uint32_t ctrl) {
     GxTimer timer(g_gxStats.nsCopy);
+    int x0 = bp[0x49] & 0x3FF, y0 = (bp[0x49] >> 10) & 0x3FF;
+    int w = (bp[0x4A] & 0x3FF) + 1, hgt = ((bp[0x4A] >> 10) & 0x3FF) + 1;
+    uint32_t dst = (bp[0x4B] & 0xFFFFFF) << 5;
+    uint32_t stride = (bp[0x4D] & 0x3FF) << 5;
+    bool toXfb = (ctrl >> 14) & 1, clear = (ctrl >> 11) & 1;
+    if (gpu_active()) {
+        if (toXfb && dst && gpu_readback_wanted()) {
+            // tests / saved pictures: bring the picture back to the CPU and write the real TV buffer too
+            int rw = std::min(w, EFB_W - x0), rh = std::min(hgt, EFB_H - y0);
+            if (rw > 0 && rh > 0) {
+                static std::vector<uint32_t> tmp; tmp.resize((size_t)rw * rh);
+                gpu_read_efb(x0, y0, rw, rh, tmp.data());
+                for (int y = 0; y < rh; y++) std::memcpy(&efbColor[(y0 + y) * EFB_W + x0], &tmp[(size_t)y * rw], (size_t)rw * 4);
+            }
+            efb_copy_software(ctrl & ~(1u << 11));   // the YUV conversion, without the clear
+        } else if (toXfb && dst) {
+            float yscale = (bp[0x4E] & 0x1FF) ? 256.0f / (float)(bp[0x4E] & 0x1FF) : 1.0f;
+            stats.xfbCopies++;
+            stats.lastXfb = dst; stats.lastXfbWidth = (uint32_t)w; stats.lastXfbStride = stride;
+            stats.lastXfbHeight = (uint32_t)std::min(1024, (int)std::lround(hgt * yscale));
+        } else stats.textureCopies++;
+        gpu_efb_copy(ctrl);
+        if (toXfb) gpu_frame_done();
+        return;
+    }
+    efb_copy_software(ctrl);
+}
+
+void efb_copy_software(uint32_t ctrl) {
     int x0 = bp[0x49] & 0x3FF, y0 = (bp[0x49] >> 10) & 0x3FF;
     int w = (bp[0x4A] & 0x3FF) + 1, hgt = ((bp[0x4A] >> 10) & 0x3FF) + 1;
     uint32_t dst = (bp[0x4B] & 0xFFFFFF) << 5;
@@ -614,13 +656,54 @@ void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
     GxTimer timer(g_gxStats.nsDraw);
     Reader r{data};
     static Vtx buf[65536];
-    if (count > 65536) return;
-    for (uint32_t i = 0; i < count; i++) {
+    if (count > 65536 || count == 0) return;
+    {   // vertex 0 tells the vertex size; big draws then split the rest over all cores
         int pn;
-        buf[i] = decode_vertex(r, fmt, pn);
-        transform(buf[i], pn);
+        buf[0] = decode_vertex(r, fmt, pn);
+        transform(buf[0], pn);
+    }
+    size_t vsize = (size_t)(r.p - data);
+    const uint32_t kChunk = 64;
+    if (count >= 2 * kChunk && raster_pool_size() > 0 && vsize > 0) {
+        int jobs = (int)((count - 1 + kChunk - 1) / kChunk);
+        raster_parallel(jobs, [&](int j) {
+            uint32_t i0 = 1 + (uint32_t)j * kChunk, i1 = std::min(count, i0 + kChunk);
+            Reader rr{data + vsize * i0};
+            for (uint32_t i = i0; i < i1; i++) { int pn; buf[i] = decode_vertex(rr, fmt, pn); transform(buf[i], pn); }
+        });
+    } else {
+        for (uint32_t i = 1; i < count; i++) {
+            int pn;
+            buf[i] = decode_vertex(r, fmt, pn);
+            transform(buf[i], pn);
+        }
     }
     stats.vertices += count;
+    if (gpu_active()) {
+        static std::vector<GpuVtx> out;
+        static std::vector<uint32_t> idx;
+        out.resize(count); idx.clear();
+        int numTex = (int)(xfReg[0x3F] & 15); if (numTex > 8) numTex = 8;
+        for (uint32_t i = 0; i < count; i++) {
+            const Vtx& a = buf[i]; GpuVtx& g = out[i];
+            std::memcpy(g.pos, a.gpos, sizeof g.pos); std::memcpy(g.clip, a.gclip, sizeof g.clip);
+            g.c0[0] = a.r; g.c0[1] = a.g; g.c0[2] = a.b; g.c0[3] = a.a;
+            std::memcpy(g.c1, a.c1, 4);
+            for (int t = 0; t < numTex; t++) { g.tc[t][0] = a.s[t]; g.tc[t][1] = a.t[t]; g.tc[t][2] = a.q[t]; }
+            for (int t = numTex; t < 8; t++) { g.tc[t][0] = g.tc[t][1] = 0; g.tc[t][2] = 1; }
+        }
+        auto tri = [&](uint32_t a, uint32_t b, uint32_t c) { idx.push_back(a); idx.push_back(b); idx.push_back(c); };
+        switch (prim) {
+            case 0x80: case 0x88: for (uint32_t i = 0; i + 3 < count; i += 4) { tri(i, i + 1, i + 2); tri(i, i + 2, i + 3); } break;
+            case 0x90: for (uint32_t i = 0; i + 2 < count; i += 3) tri(i, i + 1, i + 2); break;
+            case 0x98: for (uint32_t i = 0; i + 2 < count; i++) { if (i & 1) tri(i + 1, i, i + 2); else tri(i, i + 1, i + 2); } break;
+            case 0xA0: for (uint32_t i = 1; i + 1 < count; i++) tri(0, i, i + 1); break;
+            default: stats.linesAndPointsSkipped += count; break;
+        }
+        stats.triangles += idx.size() / 3;
+        gpu_draw(out.data(), (int)count, idx.data(), (int)idx.size());
+        return;
+    }
     switch (prim) {
         case 0x80: case 0x88:                                         // quads
             for (uint32_t i = 0; i + 3 < count; i += 4) { triangle(buf[i], buf[i + 1], buf[i + 2]); triangle(buf[i], buf[i + 2], buf[i + 3]); }
@@ -640,6 +723,9 @@ void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
 }
 
 const RenderStats& render_stats() { return stats; }
+static GxStateRefs state_refs() { return GxStateRefs{cp, xfMem, xfReg, bp, tevReg, tevKonst}; }
+bool gx_gpu_start() { return gpu_init(state_refs()); }
+bool gx_gpu_start_headless() { return gpu_init_headless(state_refs()); }
 const uint32_t* render_efb() { return efbColor; }
 
 // XFB (YUYV in game memory) -> RGBA, for showing on screen or saving a picture.

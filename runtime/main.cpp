@@ -23,6 +23,11 @@ int interp_selftest();
 int main(int argc, char** argv) {
     if (argc >= 2 && std::string(argv[1]) == "--gx-selftest") {
         g_phys = (uint8_t*)std::calloc(1, 0x20000000);
+        if (argc >= 3 && std::string(argv[2]) == "--gpu") {   // same pictures, drawn by the graphics chip
+            bool gx_gpu_start_headless(); void gpu_set_readback(bool);
+            if (!gx_gpu_start_headless()) { std::printf("graphics-chip renderer could not start\n"); return 1; }
+            gpu_set_readback(true);
+        }
         return gx_selftest();
     }
     bool interpTest = argc >= 3 && std::string(argv[1]) == "--interp-selftest";

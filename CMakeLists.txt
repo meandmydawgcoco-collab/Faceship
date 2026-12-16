@@ -55,7 +55,7 @@ add_executable(galaxy2
   ${GEN_FILES})
 target_include_directories(galaxy2 PRIVATE runtime "${GENERATED_DIR}")
 if(G2_WINDOW)
-  target_sources(galaxy2 PRIVATE runtime/window.cpp)
+  target_sources(galaxy2 PRIVATE runtime/window.cpp runtime/gx_gpu.cpp)
   target_link_libraries(galaxy2 PRIVATE SDL3::SDL3-static)
 else()
   target_sources(galaxy2 PRIVATE runtime/window_none.cpp)

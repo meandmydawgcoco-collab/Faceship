@@ -73,6 +73,7 @@ void tex_load_tlut(uint32_t srcAddr, uint32_t tmemAddr, uint32_t bytes) {
 }
 
 void tex_invalidate_all() { g_cache.clear(); }
+const uint8_t* tex_tmem_ptr(uint32_t tmemAddr) { return tmem + (tmemAddr & ((1 << 20) - 1) & ~1u); }
 
 const DecodedTexture& tex_decode(uint32_t addr, uint32_t fmt, uint32_t w, uint32_t h, uint32_t tlutAddr, uint32_t tlutFmt) {
     CacheKey key{addr, fmt, w, h, tlutAddr, tlutFmt};

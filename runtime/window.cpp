@@ -8,11 +8,13 @@
 #include "gx_render.h"
 #include "window.h"
 #include "input.h"
+#include "gx_gpu.h"
 #include <cmath>
 #include <SDL3/SDL.h>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <string>
 
 namespace {
 SDL_Window*   g_window = nullptr;
@@ -20,6 +22,9 @@ SDL_Renderer* g_renderer = nullptr;
 SDL_Texture*  g_texture = nullptr;
 int g_texW = 0, g_texH = 0;
 bool g_enabled = false;
+bool g_gl = false;                 // drawing on the graphics chip (OpenGL)
+SDL_GLContext g_glctx = nullptr;
+float g_aspect = 4.0f / 3.0f;
 std::vector<uint32_t> g_pixels;
 
 // ---- controls
@@ -90,6 +95,14 @@ void read_controls() {
 // mouse / touch position in the window -> pointer position on the game picture
 void pointer_from_window(float wx, float wy) {
     float x = 0, y = 0;
+    if (g_gl) {   // the picture is letterboxed to g_aspect in the middle of the window
+        int ww = 1, wh = 1; SDL_GetWindowSize(g_window, &ww, &wh);
+        float vw = (float)ww, vh = ww / g_aspect;
+        if (vh > wh) { vh = (float)wh; vw = wh * g_aspect; }
+        float px = (wx - (ww - vw) / 2) / vw, py = (wy - (wh - vh) / 2) / vh;
+        g_ptrX = std::fmin(1.f, std::fmax(-1.f, px * 2 - 1)); g_ptrY = std::fmin(1.f, std::fmax(-1.f, py * 2 - 1));
+        return;
+    }
     SDL_RenderCoordinatesFromWindow(g_renderer, wx, wy, &x, &y);
     int lw = 640, lh = 480; SDL_RendererLogicalPresentation mode;
     SDL_GetRenderLogicalPresentation(g_renderer, &lw, &lh, &mode);
@@ -100,11 +113,44 @@ void pointer_from_window(float wx, float wy) {
 }
 }
 
+static bool try_gl_window() {
+    const char* r = std::getenv("G2_RENDERER");
+    if (r && std::string(r) == "software") return false;
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    extern bool widescreen_enabled();
+    g_aspect = widescreen_enabled() ? 16.0f / 9.0f : 4.0f / 3.0f;
+    g_window = SDL_CreateWindow("Super Mario Galaxy 2 (recomp, work in progress)", 1280, widescreen_enabled() ? 720 : 960,
+                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_OPENGL | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!g_window) return false;
+    g_glctx = SDL_GL_CreateContext(g_window);
+    if (!g_glctx || !SDL_GL_MakeCurrent(g_window, g_glctx) || !gx_gpu_start()) {
+        if (g_glctx) SDL_GL_DestroyContext(g_glctx);
+        SDL_DestroyWindow(g_window); g_window = nullptr; g_glctx = nullptr;
+        return false;
+    }
+    // G2_VSYNC=1 waits for the screen; by default the game paces itself.
+    SDL_GL_SetSwapInterval(std::getenv("G2_VSYNC") ? 1 : 0);
+    g_gl = true;
+    return true;
+}
+
 bool window_init() {
-    if (std::getenv("G2_NO_WINDOW")) return false;
+    if (std::getenv("G2_NO_WINDOW")) {
+        const char* r = std::getenv("G2_RENDERER");
+        if (r && std::string(r) == "gpu") gx_gpu_start_headless();   // benchmarks without a window
+        return false;
+    }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::fprintf(stderr, "[window] no window (SDL_Init failed: %s)\n", SDL_GetError());
         return false;
+    }
+    if (try_gl_window()) {
+        g_enabled = true;
+        open_first_gamepad();
+        std::fprintf(stderr, "[window] window open (graphics chip, OpenGL)\n");
+        return true;
     }
     g_window = SDL_CreateWindow("Super Mario Galaxy 2 (recomp, work in progress)", 1280, 960, SDL_WINDOW_RESIZABLE);
     if (!g_window) { std::fprintf(stderr, "[window] could not create a window: %s\n", SDL_GetError()); return false; }
@@ -140,6 +186,12 @@ void window_present() {
     }
     read_controls();
     input_frame();
+    if (g_gl) {
+        int pw = 1, ph = 1; SDL_GetWindowSizeInPixels(g_window, &pw, &ph);
+        gpu_present(pw, ph, g_aspect);
+        SDL_GL_SwapWindow(g_window);
+        return;
+    }
     const RenderStats& rs = render_stats();
     if (rs.lastXfb && rs.lastXfbWidth && rs.lastXfbHeight) {
         int w = (int)rs.lastXfbWidth, h = (int)rs.lastXfbHeight;
