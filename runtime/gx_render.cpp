@@ -599,6 +599,10 @@ static void log_draw(uint32_t prim, uint32_t count, const Vtx* v) {
             bp[0xC0 + 2 * i] & 0xFFFFFF, bp[0xC1 + 2 * i] & 0xFFFFFF, tref & 7, (tref >> 6) & 1 ? "" : " (off)", (tref >> 3) & 7, (tref >> 7) & 7,
             bp[0x10 + i] & 0xFFFFFF);
     }
+    std::fprintf(stderr, "    regs prev %d %d %d %d  c0 %d %d %d %d  c1 %d %d %d %d  c2 %d %d %d %d | konst0 %d %d %d %d | dstalpha %03X pixfmt %u\n",
+        tevReg[0][0], tevReg[0][1], tevReg[0][2], tevReg[0][3], tevReg[1][0], tevReg[1][1], tevReg[1][2], tevReg[1][3],
+        tevReg[2][0], tevReg[2][1], tevReg[2][2], tevReg[2][3], tevReg[3][0], tevReg[3][1], tevReg[3][2], tevReg[3][3],
+        tevKonst[0][0], tevKonst[0][1], tevKonst[0][2], tevKonst[0][3], bp[0x42] & 0x1FF, bp[0x43] & 7);
     if ((bp[0x00] >> 16) & 7)
         std::fprintf(stderr, "    indirect: %u stages, iref %06X, scale %06X %06X, mtx %06X %06X %06X / %06X %06X %06X / %06X %06X %06X\n",
             (bp[0x00] >> 16) & 7, bp[0x27] & 0xFFFFFF, bp[0x25] & 0xFFFFFF, bp[0x26] & 0xFFFFFF,
@@ -859,6 +863,7 @@ static GxStateRefs state_refs() { return GxStateRefs{cp, xfMem, xfReg, bp, tevRe
 bool gx_gpu_start() { return gpu_init(state_refs()); }
 bool gx_gpu_start_headless() { return gpu_init_headless(state_refs()); }
 const uint32_t* render_efb() { return efbColor; }
+const uint32_t* bp_regs() { return bp; }
 
 // XFB (YUYV in game memory) -> RGBA, for showing on screen or saving a picture.
 void render_xfb_to_rgba(uint32_t addr, uint32_t width, uint32_t height, uint32_t stride, uint32_t* out) {

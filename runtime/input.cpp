@@ -20,6 +20,7 @@
 #include "ppc.h"
 #include "gx_render.h"
 void gx_request_log();
+extern uint32_t g_skipBlend[8]; extern int g_skipBlendN;   // gx_gpu.cpp
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <cstdio>
@@ -115,6 +116,13 @@ void poll_live_file() {
                 pos = e + 1;
                 unsigned long long n = 0; char names[128] = {};
                 if (line.rfind("!log", 0) == 0) { ::gx_request_log(); continue; }
+                if (line.rfind("!skipblend", 0) == 0) {   // "!skipblend XXXX" hides draws with that blend mode; "!skipblend" alone shows all again
+                    unsigned v = 0;
+                    if (std::sscanf(line.c_str(), "!skipblend %x", &v) == 1 && ::g_skipBlendN < 8) ::g_skipBlend[::g_skipBlendN++] = v;
+                    else ::g_skipBlendN = 0;
+                    std::fprintf(stderr, "[input] hiding %d blend modes\n", ::g_skipBlendN);
+                    continue;
+                }
                 if (line.rfind("!mv", 0) == 0) { g_liveQueue.push_back({0, line}); continue; }   // applied in turn
                 {   // "!peek addr count": print guest memory words (hex and as floats)
                     unsigned a = 0, cnt = 0;

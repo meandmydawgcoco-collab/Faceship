@@ -150,7 +150,8 @@ void main() {
 const char* kFS = R"(#version 330 core
 in vec4 vC0; in vec4 vC1;
 in vec3 vT0; in vec3 vT1; in vec3 vT2; in vec3 vT3; in vec3 vT4; in vec3 vT5; in vec3 vT6; in vec3 vT7;
-out vec4 oColor;
+layout(location = 0, index = 0) out vec4 oColor;
+layout(location = 0, index = 1) out vec4 oSrc1;   // the TEV alpha, for blending (BP 0x42 only changes what is stored)
 uniform int uStages;
 uniform uvec4 uStage[16];   // colour env, alpha env, tex/ras ref, konst selects (kc | ka << 8)
 uniform ivec4 uReg[4];
@@ -332,6 +333,7 @@ void main() {
     uint lg = (uAlpha >> 22) & 3u;
     bool pass = lg == 0u ? (r0 && r1) : lg == 1u ? (r0 || r1) : lg == 2u ? (r0 != r1) : (r0 == r1);
     if (!pass) discard;
+    oSrc1 = vec4(outc) / 255.0;
     if ((uConstAlpha & 256u) != 0u) outc.a = int(uConstAlpha & 255u);   // BP 0x42: fixed alpha written to the EFB
     oColor = vec4(outc) / 255.0;
 #ifdef ZTEX
@@ -575,7 +577,7 @@ GLenum blend_factor(uint32_t f, bool src, bool noAlpha = false) {
         case 0: return GL_ZERO; case 1: return GL_ONE;
         case 2: return src ? GL_DST_COLOR : GL_SRC_COLOR;
         case 3: return src ? GL_ONE_MINUS_DST_COLOR : GL_ONE_MINUS_SRC_COLOR;
-        case 4: return GL_SRC_ALPHA; case 5: return GL_ONE_MINUS_SRC_ALPHA;
+        case 4: return 0x8589 /* GL_SRC1_ALPHA */; case 5: return 0x88FB /* GL_ONE_MINUS_SRC1_ALPHA */;
         case 6: return GL_DST_ALPHA; default: return GL_ONE_MINUS_DST_ALPHA;
     }
 }
@@ -892,7 +894,13 @@ bool gpu_init_headless(const GxStateRefs& refs) {
 static bool g_stateDirty = true;
 void gpu_state_dirty() { g_stateDirty = true; }
 
+uint32_t g_skipBlend[8]; int g_skipBlendN = 0;
+const uint32_t* bp_regs();
 GpuVtx* gpu_begin_draw(int nv, int ni, uint32_t** idx, uint32_t* base) {
+    if (g_skipBlendN) {   // debugging: "!skipblend XXXX" hides every draw with that blend-mode value
+        uint32_t bm = bp_regs()[0x41] & 0xFFFF;
+        for (int k = 0; k < g_skipBlendN; k++) if (g_skipBlend[k] == bm) return nullptr;
+    }
     if (!g_active || ni < 3) return nullptr;
     g_statDraws++;
     if (g_stateDirty || !g_curValid) {
