@@ -361,8 +361,9 @@ static void pause_loop() {
     while (menu_is_open()) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) handle_event(e);
-        menu_combo() ? menu_key(MK_TOGGLE) : (void)0;
+        if (menu_combo()) menu_key(MK_TOGGLE);
         menu_pad();
+        void input_poll_commands(); input_poll_commands();
         if (menu_quit_requested()) std::exit(0);
         if (menu_restart_requested()) restart_program();
         int pw, ph; window_size_px(&pw, &ph);

@@ -261,3 +261,6 @@ bool input_live_stepping() {
     static const bool step = std::getenv("G2_INPUT_LIVE_STEP") != nullptr;
     return step && g_scriptEnd && g_frame > g_scriptEnd;
 }
+
+// The PC menu's pause loop keeps reading the G2_INPUT_LIVE file ("!menu ..." lines) for tests.
+void input_poll_commands() { poll_live_file(); }
