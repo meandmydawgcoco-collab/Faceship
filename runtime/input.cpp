@@ -15,6 +15,7 @@
 // after the previous line has finished), e.g. "90:STICKRIGHT" or "10:A".
 // "frames:-" waits. Combine with G2_LIVE_SHOT to see the picture.
 #include "input.h"
+#include "ppc.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -128,6 +129,27 @@ void input_game_frame() {
             if (g_frame == step.from) std::fprintf(stderr, "[input] frame %llu: script presses %s\n", (unsigned long long)g_frame, step.names.c_str());
         }
     if (g_frame % 5 == 0) poll_live_file();
+    {   // G2_WATCH=addr[:size],...: print guest memory values whenever they change (developer tool).
+        // An address written as base+off*ptr means "follow the pointer at base, then add off".
+        static std::vector<std::pair<uint32_t, uint32_t>> watch; static std::vector<uint32_t> last; static bool init = false;
+        if (!init) {
+            init = true;
+            if (const char* w = std::getenv("G2_WATCH")) {
+                std::string all = w; size_t pos = 0;
+                while (pos < all.size()) {
+                    size_t e = all.find(',', pos); if (e == std::string::npos) e = all.size();
+                    std::string it = all.substr(pos, e - pos); pos = e + 1;
+                    unsigned a = 0, n = 4; std::sscanf(it.c_str(), "%x:%u", &a, &n);
+                    watch.push_back({a, n}); last.push_back(0xDEADBEEF);
+                }
+            }
+        }
+        for (size_t i = 0; i < watch.size(); i++) {
+            uint32_t a = watch[i].first, n = watch[i].second;
+            uint32_t v = n == 1 ? ld8(a) : n == 2 ? ld16(a) : ld32(a);
+            if (v != last[i]) { std::fprintf(stderr, "[watch] frame %llu: %08X = %X\n", (unsigned long long)g_frame, a, v); last[i] = v; }
+        }
+    }
     if (g_frame >= g_liveEnd && !g_liveQueue.empty()) {
         g_liveEnd = g_frame + g_liveQueue.front().frames;
         g_liveNames = g_liveQueue.front().names;

@@ -160,6 +160,13 @@ $env:G2_GX_THREAD=0           # draw on the game's own thread (for debugging)
 
 **Texture packs** use Dolphin's file names (`tex1_WxH_<hash>_<fmt>.png`). Put the PNG files (sub-folders are fine) in a `textures` folder next to `galaxy2.exe`, or point at another folder with `$env:G2_TEXTURE_DIR="D:\packs\SB4E01"`. `$env:G2_DUMP_TEXTURES=1` saves the game's own textures to `textures_dump\SB4E01` with the same names, so you can make or check a pack. Only use packs you trust and are allowed to use.
 
+**Sound** is on by default (the game's own music and effects, mixed on the PC and played through your speakers).
+
+```
+$env:G2_MUTE=1                  # silence
+$env:G2_AUDIO_DUMP="sound.wav"  # also record everything you hear to a WAV file
+```
+
 **Extra messages for troubleshooting** (type before the run command, in the same Terminal window):
 
 ```
@@ -182,6 +189,11 @@ $env:G2_TRACE_ONCE=1     # functions listed in config/SB4E01/trace.txt: print th
 $env:G2_TRACE_FAILS=1    # ... or print only calls that return 0
 $env:G2_GX_LOG_FRAME=2625 # describe every draw and screen copy of TV picture number 2625
 $env:G2_GPU_STATS=1      # graphics-chip renderer timings every 300 pictures
+$env:G2_AUDIO_LOG=1      # which sound voices are playing, now and then
+$env:G2_GX_DUMP_AT=0,30  # with G2_GX_LOG_FRAME: save the screen buffer before those draws of that picture
+$env:G2_INPUT_LIVE="cmd.txt"   # steer a running game: add lines like "90:STICKRIGHT" or "20:A" ("60:-" waits)
+$env:G2_LIVE_SHOT="shot.bmp"   # keep saving the current picture (every 15 frames), frame number in shot.bmp.txt
+$env:G2_WATCH="81231340:4"     # print a memory value whenever it changes
 build\galaxy2.exe --interp-selftest main.dol   # compare the translated code with the built-in interpreter
 ```
 

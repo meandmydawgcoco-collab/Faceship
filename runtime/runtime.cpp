@@ -5,6 +5,7 @@
 #include "ppc.h"
 #include "func_table.h"
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <chrono>
 #include <algorithm>
@@ -148,6 +149,13 @@ void trace_enter(uint32_t addr, const char* name, Ctx* c) {
             if (sp < 0x80000000u || sp >= 0x81800000u) break;
             std::fprintf(stderr, " %08X", ld32(sp + 4));
         }
+    }
+    // frame number; f1/f2; and, when r4 points into memory, the three floats there (often a vector argument)
+    std::fprintf(stderr, " | frame %llu f1 %g f2 %g", (unsigned long long)input_frame_count(), c->f[1].ps0, c->f[2].ps0);
+    if (c->r[4] >= 0x80000000u && c->r[4] < 0x817FFFF0u) {
+        uint32_t a = c->r[4];
+        float v[3]; for (int i = 0; i < 3; i++) { uint32_t u = ld32(a + 4 * i); std::memcpy(&v[i], &u, 4); }
+        std::fprintf(stderr, " [r4] %g %g %g", v[0], v[1], v[2]);
     }
     std::fprintf(stderr, "\n");
     g_traceDepth++;
