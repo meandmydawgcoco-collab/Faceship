@@ -106,7 +106,9 @@ static bool pacing_hold(Clock::time_point now) {
     return now - g_switchTime < std::chrono::milliseconds(3);   // give the others a slice
 }
 
+void audio_tick();
 static void timer_hook(Ctx*) {
+    audio_tick();
     auto now = Clock::now();
     if (g_decArmed && now >= g_decDeadline) { g_decArmed = false; events_post(fire_decrementer); }
     if (g_nextRetrace.time_since_epoch().count() == 0) g_nextRetrace = now + kFrame;

@@ -23,20 +23,5 @@ HLE(__write_console) {
     c->r[3] = 0;
 }
 
-// ---------------------------------------------------------------- audio DSP (temporary)
-// Pretend the game's DSP program booted. No sound is produced yet.
-HLE(boot__6JASDspFPFPv_v) { (void)c; }
-HLE(fn_80592D00) { c->r[3] = 0; }   // "command sent"
-
-// The game's audio thread drives the DSP every audio frame. Until sound is
-// mixed on the PC, the thread suspends itself and never wakes, like a muted game.
-#include "game_symbols.h"
-HLE(run__14JASAudioThreadFv) {
-    std::fprintf(stderr, "[audio] audio thread parked (no sound yet)\n");
-    for (;;) {
-        c->r[3] = ld32(0x800000E4);              // OSGetCurrentThread()
-        c->lr = 0;
-        call_indirect(c, SYM_OSSuspendThread);
-    }
-}
+// Audio (the DSP and the sound thread) lives in runtime/audio.cpp.
 
