@@ -16,3 +16,8 @@ bool gpu_readback_wanted() { return false; }
 void gpu_frame_done() {}
 void gpu_present(int, int, float) {}
 bool gpu_has_frame() { return false; }
+void gpu_set_present_hook(void (*)()) {}
+void gpu_headless_release() {}
+void gpu_headless_bind() {}
+GpuVtx* gpu_begin_draw(int, int, uint32_t**, uint32_t*) { return nullptr; }
+void gpu_state_dirty() {}

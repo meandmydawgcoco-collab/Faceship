@@ -33,3 +33,11 @@ void gpu_frame_done();                     // once per TV picture: texture cache
 void gpu_present(int winW, int winH, float aspect);
 bool gpu_has_frame();
 void gpu_set_readback(bool on);
+// With the drawing thread: called on it after each TV picture (to show it).
+void gpu_set_present_hook(void (*hook)());
+void gpu_headless_release();
+void gpu_headless_bind();
+// Room for nv vertices and ni indices in the current batch; fill both, adding
+// *base to each index. Returns nullptr if there is nothing to draw.
+GpuVtx* gpu_begin_draw(int nv, int ni, uint32_t** idx, uint32_t* base);
+void gpu_state_dirty();                      // a pixel-unit register changed

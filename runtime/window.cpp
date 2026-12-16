@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <vector>
 #include <string>
+#include <atomic>
+#include "gx.h"
 
 namespace {
 SDL_Window*   g_window = nullptr;
@@ -25,6 +27,8 @@ bool g_enabled = false;
 bool g_gl = false;                 // drawing on the graphics chip (OpenGL)
 SDL_GLContext g_glctx = nullptr;
 float g_aspect = 4.0f / 3.0f;
+std::atomic<int> g_pixW{1280}, g_pixH{960};   // window size, for the drawing thread
+bool g_glThread = false;
 std::vector<uint32_t> g_pixels;
 
 // ---- controls
@@ -133,13 +137,23 @@ static bool try_gl_window() {
     // G2_VSYNC=1 waits for the screen; by default the game paces itself.
     SDL_GL_SetSwapInterval(std::getenv("G2_VSYNC") ? 1 : 0);
     g_gl = true;
+    {   int pw = 1, ph = 1; SDL_GetWindowSizeInPixels(g_window, &pw, &ph); g_pixW = pw; g_pixH = ph; }
+    // hand OpenGL to the drawing thread; it shows each picture as soon as it's drawn
+    SDL_GL_MakeCurrent(g_window, nullptr);
+    if (gx_thread_start([] { SDL_GL_MakeCurrent(g_window, g_glctx); })) {
+        g_glThread = true;
+        gpu_set_present_hook([] { gpu_present(g_pixW, g_pixH, g_aspect); SDL_GL_SwapWindow(g_window); });
+    } else SDL_GL_MakeCurrent(g_window, g_glctx);
     return true;
 }
 
 bool window_init() {
     if (std::getenv("G2_NO_WINDOW")) {
         const char* r = std::getenv("G2_RENDERER");
-        if (r && std::string(r) == "gpu") gx_gpu_start_headless();   // benchmarks without a window
+        if (r && std::string(r) == "gpu" && gx_gpu_start_headless()) {   // benchmarks without a window
+            gpu_headless_release();
+            if (!gx_thread_start([] { gpu_headless_bind(); })) gpu_headless_bind();
+        }
         return false;
     }
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -188,8 +202,8 @@ void window_present() {
     input_frame();
     if (g_gl) {
         int pw = 1, ph = 1; SDL_GetWindowSizeInPixels(g_window, &pw, &ph);
-        gpu_present(pw, ph, g_aspect);
-        SDL_GL_SwapWindow(g_window);
+        g_pixW = pw; g_pixH = ph;
+        if (!g_glThread) { gpu_present(pw, ph, g_aspect); SDL_GL_SwapWindow(g_window); }
         return;
     }
     const RenderStats& rs = render_stats();

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <cstdlib>
 #include <vector>
 
 namespace {
@@ -115,9 +116,9 @@ template <typename F> void read_color(uint32_t type, F&& byte, uint8_t out[4]) {
 }
 
 // Read one vertex from the stream: position and colour 0; everything else is skipped.
-Vtx decode_vertex(Reader& r, int fmt, int& pnIdxOut) {
+void decode_vertex(Reader& r, int fmt, int& pnIdxOut, Vtx& v) {
     uint32_t lo = cp[0x50], hi = cp[0x60], va = cp[0x70 + fmt], vb = cp[0x80 + fmt], vc = cp[0x90 + fmt];
-    Vtx v{}; v.valid = true;
+    v.valid = true;
     v.r = v.g = v.b = v.a = 255;
     v.c1[0] = v.c1[1] = v.c1[2] = v.c1[3] = 255;
     pnIdxOut = -1;
@@ -176,7 +177,6 @@ Vtx decode_vertex(Reader& r, int fmt, int& pnIdxOut) {
             for (uint32_t k = 0; k < n; k++) v.raw[i][k] = mem_comp(a, tt[i], tf[i]);
         }
     }
-    return v;
 }
 
 // ---------------------------------------------------------------- texture coordinate generation
@@ -210,7 +210,8 @@ void texgen(Vtx& v) {
 //   colour = material x clamp(ambient + sum of lights(colour x diffuse x attenuation))
 // Light data lives in XF memory 0x600 + 16 x light.
 void light_channels(Vtx& v, float px, float py, float pz, float nx, float ny, float nz) {
-    for (int ch = 0; ch < 2; ch++) {
+    int numChans = (int)(xfReg[0x09] & 3); if (numChans < 1) numChans = 1; if (numChans > 2) numChans = 2;
+    for (int ch = 0; ch < numChans; ch++) {
         uint8_t* out = ch == 0 ? &v.r : v.c1;
         for (int part = 0; part < 2; part++) {          // 0 = colour (RGB), 1 = alpha
             uint32_t ctl = xfReg[(part ? 0x10 : 0x0E) + ch];
@@ -267,6 +268,8 @@ void transform(Vtx& v, int pnIdx) {
     float y = f_of(M[4]) * v.x + f_of(M[5]) * v.y + f_of(M[6])  * v.z + f_of(M[7]);
     float z = f_of(M[8]) * v.x + f_of(M[9]) * v.y + f_of(M[10]) * v.z + f_of(M[11]);
     {   // normal -> view space with the normal matrix (3x3 at XF 0x400 + 3 x index), then light
+        bool lit = ((xfReg[0x0E] | xfReg[0x10] | xfReg[0x0F] | xfReg[0x11]) >> 1) & 1;
+        if (!lit) { light_channels(v, x, y, z, 0, 0, 1); goto lit_done; }
         const uint32_t* N = &xfMem[0x400 + (m & 31) * 3];
         float nx = f_of(N[0]) * v.nx + f_of(N[1]) * v.ny + f_of(N[2]) * v.nz;
         float ny = f_of(N[3]) * v.nx + f_of(N[4]) * v.ny + f_of(N[5]) * v.nz;
@@ -275,6 +278,7 @@ void transform(Vtx& v, int pnIdx) {
         if (nl > 1e-12f) { nx /= nl; ny /= nl; nz /= nl; }
         light_channels(v, x, y, z, nx, ny, nz);
     }
+lit_done:
     float p[6]; for (int i = 0; i < 6; i++) p[i] = f_of(xfReg[0x20 + i]);
     float cx, cy, cz, cw;
     if (xfReg[0x26] == 0) { cx = p[0] * x + p[1] * z; cy = p[2] * y + p[3] * z; cz = p[4] * z + p[5]; cw = -z; }
@@ -619,6 +623,7 @@ void gx_on_bp(uint32_t reg, uint32_t value) {
     static uint32_t mask = 0xFFFFFF;
     if (reg == 0xFE) { mask = value; return; }
     bp[reg] = (bp[reg] & ~mask & 0xFFFFFF) | (value & mask);
+    gpu_state_dirty();
     mask = 0xFFFFFF;
     uint32_t v = bp[reg];
     if (reg == 0x52) { efb_copy(v); if ((v >> 14) & 1) tex_invalidate_all(); }
@@ -652,14 +657,20 @@ void gx_on_xf_indexed(uint32_t op, uint32_t value) {
         if (addr + i < 0x680) xfMem[addr + i] = ld32(src + 4 * i);
 }
 
+uint64_t g_nsVerts = 0, g_nsPack = 0, g_nsSubmit = 0, g_vertsDone = 0;
+static const bool kProfile = std::getenv("G2_GPU_STATS") != nullptr;   // per-step timings (they cost a little)
+static inline std::chrono::steady_clock::time_point prof_now() {
+    return kProfile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+}
 void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
     GxTimer timer(g_gxStats.nsDraw);
+    auto tA = prof_now();
     Reader r{data};
     static Vtx buf[65536];
     if (count > 65536 || count == 0) return;
     {   // vertex 0 tells the vertex size; big draws then split the rest over all cores
         int pn;
-        buf[0] = decode_vertex(r, fmt, pn);
+        decode_vertex(r, fmt, pn, buf[0]);
         transform(buf[0], pn);
     }
     size_t vsize = (size_t)(r.p - data);
@@ -669,20 +680,32 @@ void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
         raster_parallel(jobs, [&](int j) {
             uint32_t i0 = 1 + (uint32_t)j * kChunk, i1 = std::min(count, i0 + kChunk);
             Reader rr{data + vsize * i0};
-            for (uint32_t i = i0; i < i1; i++) { int pn; buf[i] = decode_vertex(rr, fmt, pn); transform(buf[i], pn); }
+            for (uint32_t i = i0; i < i1; i++) { int pn; decode_vertex(rr, fmt, pn, buf[i]); transform(buf[i], pn); }
         });
     } else {
         for (uint32_t i = 1; i < count; i++) {
             int pn;
-            buf[i] = decode_vertex(r, fmt, pn);
+            decode_vertex(r, fmt, pn, buf[i]);
             transform(buf[i], pn);
         }
     }
     stats.vertices += count;
+    auto tB = prof_now();
+    g_nsVerts += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tB - tA).count(); g_vertsDone += count;
     if (gpu_active()) {
-        static std::vector<GpuVtx> out;
-        static std::vector<uint32_t> idx;
-        out.resize(count); idx.clear();
+        uint32_t ntri = 0;
+        switch (prim) {
+            case 0x80: case 0x88: ntri = (count / 4) * 2; break;
+            case 0x90: ntri = count / 3; break;
+            case 0x98: case 0xA0: ntri = count >= 3 ? count - 2 : 0; break;
+            default: stats.linesAndPointsSkipped += count; return;
+        }
+        if (!ntri) return;
+        uint32_t* idx; uint32_t base;
+        GpuVtx* out = gpu_begin_draw((int)count, (int)ntri * 3, &idx, &base);
+        auto tC = prof_now();
+        g_nsSubmit += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tC - tB).count();
+        if (!out) return;
         int numTex = (int)(xfReg[0x3F] & 15); if (numTex > 8) numTex = 8;
         for (uint32_t i = 0; i < count; i++) {
             const Vtx& a = buf[i]; GpuVtx& g = out[i];
@@ -692,16 +715,16 @@ void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
             for (int t = 0; t < numTex; t++) { g.tc[t][0] = a.s[t]; g.tc[t][1] = a.t[t]; g.tc[t][2] = a.q[t]; }
             for (int t = numTex; t < 8; t++) { g.tc[t][0] = g.tc[t][1] = 0; g.tc[t][2] = 1; }
         }
-        auto tri = [&](uint32_t a, uint32_t b, uint32_t c) { idx.push_back(a); idx.push_back(b); idx.push_back(c); };
+        uint32_t* o = idx;
+        auto tri = [&](uint32_t a, uint32_t b, uint32_t c) { o[0] = base + a; o[1] = base + b; o[2] = base + c; o += 3; };
         switch (prim) {
             case 0x80: case 0x88: for (uint32_t i = 0; i + 3 < count; i += 4) { tri(i, i + 1, i + 2); tri(i, i + 2, i + 3); } break;
             case 0x90: for (uint32_t i = 0; i + 2 < count; i += 3) tri(i, i + 1, i + 2); break;
             case 0x98: for (uint32_t i = 0; i + 2 < count; i++) { if (i & 1) tri(i + 1, i, i + 2); else tri(i, i + 1, i + 2); } break;
             case 0xA0: for (uint32_t i = 1; i + 1 < count; i++) tri(0, i, i + 1); break;
-            default: stats.linesAndPointsSkipped += count; break;
         }
-        stats.triangles += idx.size() / 3;
-        gpu_draw(out.data(), (int)count, idx.data(), (int)idx.size());
+        stats.triangles += ntri;
+        g_nsPack += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(prof_now() - tC).count();
         return;
     }
     switch (prim) {

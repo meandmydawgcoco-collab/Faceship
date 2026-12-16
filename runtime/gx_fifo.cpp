@@ -15,6 +15,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <atomic>
+#include <thread>
+#include <functional>
+#include <cstring>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <immintrin.h>
+#define CPU_RELAX() _mm_pause()
+#else
+#define CPU_RELAX() ((void)0)
+#endif
 
 GxStats g_gxStats;
 static uint32_t g_vcdLo = 0, g_vcdHi = 0;
@@ -53,7 +63,7 @@ int gx_vertex_size(int fmt) {
 
 // ---------------------------------------------------------------- GPU interrupts (PE)
 // PE registers: 0xCC00100A interrupt control/status, 0xCC00100E last token.
-static uint16_t g_peCtrl = 0, g_peToken = 0;
+static std::atomic<uint16_t> g_peCtrl{0}, g_peToken{0};   // the drawing thread sets bits too
 
 static void raise_pe(uint32_t handler) {
     events_post([handler](Ctx* c) {
@@ -68,12 +78,12 @@ static void bp_write(uint32_t v) {
     g_gxStats.bpWrites++;
     if (reg == 0x45) {                         // "draw done": everything before this has been drawn
         g_gxStats.drawDones++;
-        g_peCtrl |= 0x8;
-        if (g_peCtrl & 0x2) raise_pe(SYM_GXFinishInterruptHandler);
+        uint16_t c = g_peCtrl.fetch_or(0x8);
+        if (c & 0x2) raise_pe(SYM_GXFinishInterruptHandler);
     } else if (reg == 0x47 || reg == 0x48) {   // token (0x48 = token + interrupt)
         g_peToken = (uint16_t)val;
         g_gxStats.tokens++;
-        if (reg == 0x48) { g_peCtrl |= 0x4; if (g_peCtrl & 0x1) raise_pe(SYM_GXTokenInterruptHandler); }
+        if (reg == 0x48) { uint16_t c = g_peCtrl.fetch_or(0x4); if (c & 0x1) raise_pe(SYM_GXTokenInterruptHandler); }
     }
     gx_on_bp(reg, val);
 }
@@ -84,7 +94,8 @@ bool gx_pe_read(uint32_t off, uint32_t& v) {
 }
 bool gx_pe_write(uint32_t off, uint32_t v) {
     if (off == 0x0A) {                         // bits 0-1 enables; bits 2-3 write 1 to clear
-        g_peCtrl = (uint16_t)((g_peCtrl & 0xC & ~v) | (v & 0x3));
+        uint16_t old = g_peCtrl.load();
+        while (!g_peCtrl.compare_exchange_weak(old, (uint16_t)((old & 0xC & ~v) | (v & 0x3)))) {}
         return true;
     }
     if (off == 0x0E) { g_peToken = (uint16_t)v; return true; }
@@ -186,13 +197,76 @@ static void parse(const uint8_t* data, size_t len, size_t& used, int depth) {
     }
 }
 
-void gx_fifo_write(uint32_t v, int size) {
-    GxTimer timer(g_gxStats.nsFifo);
-    for (int i = size - 1; i >= 0; i--) g_pending.push_back((uint8_t)(v >> (8 * i)));
-    g_gxStats.bytes += size;
+static void consume(const uint8_t* bytes, size_t n) {
+    g_pending.insert(g_pending.end(), bytes, bytes + n);
     size_t used = 0;
     parse(g_pending.data(), g_pending.size(), used, 0);
     if (used) g_pending.erase(g_pending.begin(), g_pending.begin() + (ptrdiff_t)used);
+}
+
+// ---------------------------------------------------------------- drawing thread
+// With the graphics chip renderer, commands go into a ring and a thread of
+// their own reads and draws them, so the game and the drawing each get a CPU
+// core (like Dolphin's "dual core" mode). The game still waits for "draw done"
+// each frame, so the drawing is never more than about a frame behind.
+static constexpr size_t kRing = 1u << 24;            // 16 MB
+static uint8_t* g_ring = nullptr;
+static std::atomic<size_t> g_ringHead{0}, g_ringTail{0};   // head: written by the game; tail: read by drawing
+static size_t g_headLocal = 0, g_tailSeen = 0;             // the game's own copies
+static bool g_threaded = false;
+
+static void gx_thread_main(std::function<void()> onStart) {
+    if (onStart) onStart();
+    static uint8_t chunk[1 << 16];
+    int idle = 0;
+    for (;;) {
+        size_t t = g_ringTail.load(std::memory_order_relaxed), h = g_ringHead.load(std::memory_order_acquire);
+        if (h == t) {
+            if (++idle < 4000) CPU_RELAX();
+            else if (idle < 8000) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(100));
+            continue;
+        }
+        idle = 0;
+        size_t n = std::min(h - t, sizeof chunk);
+        for (size_t i = 0; i < n;) {                      // the ring may wrap
+            size_t at = (t + i) & (kRing - 1), run = std::min(n - i, kRing - at);
+            std::memcpy(chunk + i, g_ring + at, run); i += run;
+        }
+        g_ringTail.store(t + n, std::memory_order_release);
+        GxTimer timer(g_gxStats.nsFifo);
+        consume(chunk, n);
+    }
+}
+
+bool gx_thread_start(std::function<void()> onStart) {
+    if (const char* e = std::getenv("G2_GX_THREAD")) if (e[0] == '0') return false;
+    g_ring = new uint8_t[kRing];
+    g_threaded = true;
+    std::thread(gx_thread_main, std::move(onStart)).detach();
+    std::fprintf(stderr, "[gx] drawing on its own thread\n");
+    return true;
+}
+bool gx_threaded() { return g_threaded; }
+
+static inline void ring_put(uint8_t b) {
+    if (g_headLocal - g_tailSeen >= kRing - 64) {        // full: wait for the drawing thread
+        while ((g_tailSeen = g_ringTail.load(std::memory_order_acquire)), g_headLocal - g_tailSeen >= kRing - 64) CPU_RELAX();
+    }
+    g_ring[g_headLocal & (kRing - 1)] = b;
+    g_headLocal++;
+}
+
+void gx_fifo_write(uint32_t v, int size) {
+    g_gxStats.bytes += size;
+    if (g_threaded) {
+        for (int i = size - 1; i >= 0; i--) ring_put((uint8_t)(v >> (8 * i)));
+        g_ringHead.store(g_headLocal, std::memory_order_release);
+        return;
+    }
+    GxTimer timer(g_gxStats.nsFifo);
+    uint8_t b[4]; for (int i = 0; i < size; i++) b[i] = (uint8_t)(v >> (8 * (size - 1 - i)));
+    consume(b, (size_t)size);
 }
 
 
@@ -202,5 +276,5 @@ void gx_fifo_debug() {
     for (size_t i = 0; i < g_pending.size() && i < 24; i++) std::fprintf(stderr, " %02X", g_pending[i]);
     if (!g_pending.empty() && g_pending[0] >= 0x80 && g_pending[0] < 0xC0 && g_pending.size() >= 3)
         std::fprintf(stderr, " (draw: %u vertices of %d bytes)", (unsigned)rd16(&g_pending[1]), gx_vertex_size(g_pending[0] & 7));
-    std::fprintf(stderr, "; PE control %04X\n", g_peCtrl);
+    std::fprintf(stderr, "; PE control %04X\n", (unsigned)g_peCtrl.load());
 }

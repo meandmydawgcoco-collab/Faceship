@@ -28,3 +28,9 @@ struct GxTimer {
     explicit GxTimer(uint64_t& a) : acc(a) {}
     ~GxTimer() { acc += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(); }
 };
+
+#include <functional>
+// Move command reading and drawing to a thread of its own; onStart runs on that
+// thread first (to take over the OpenGL context). G2_GX_THREAD=0 turns it off.
+bool gx_thread_start(std::function<void()> onStart);
+bool gx_threaded();

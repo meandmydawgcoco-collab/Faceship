@@ -13,11 +13,14 @@
 #include <thread>
 #include <chrono>
 #include <atomic>
+#include <mutex>
 
 #define HLE(name) void HLE_##name(Ctx* c)
 static const uint32_t MSR_EE = 0x8000;
 
 static std::deque<Event> g_queue;
+static std::mutex g_queueLock;          // the drawing thread posts GPU interrupts too
+static std::atomic<int> g_queueSize{0};
 volatile uint32_t g_irqPending = 0;
 void deliver_from_poll(Ctx* c);
 
@@ -26,7 +29,11 @@ static bool g_delivering = false;
 static TimerHook g_timers = nullptr;
 
 bool events_in_interrupt() { return g_delivering; }
-void events_post(Event e) { g_queue.push_back(std::move(e)); }
+void events_post(Event e) {
+    std::lock_guard<std::mutex> lk(g_queueLock);
+    g_queue.push_back(std::move(e));
+    g_queueSize.fetch_add(1, std::memory_order_release);
+}
 void events_set_timer_hook(TimerHook h) { g_timers = h; }
 
 static void deliver(Ctx* c);
@@ -37,16 +44,22 @@ void deliver_from_poll(Ctx* c) { deliver(c); }
 static void deliver(Ctx* c) {
     if (g_delivering) return;
     if (g_timers) g_timers(c);
-    if (g_queue.empty()) return;
+    if (g_queueSize.load(std::memory_order_acquire) == 0) return;
     g_delivering = true;
     Ctx saved = *c;
     // Like on the Wii, threads woken by an interrupt don't take over until the
     // interrupt is finished: pause the scheduler while handlers run.
     uint32_t pause = ld32(SYM_Reschedule);
     st32(SYM_Reschedule, pause + 1);
-    while (!g_queue.empty()) {
-        Event e = std::move(g_queue.front());
-        g_queue.pop_front();
+    for (;;) {
+        Event e;
+        {
+            std::lock_guard<std::mutex> lk(g_queueLock);
+            if (g_queue.empty()) break;
+            e = std::move(g_queue.front());
+            g_queue.pop_front();
+            g_queueSize.fetch_sub(1, std::memory_order_relaxed);
+        }
         *c = saved; c->msr &= ~MSR_EE;
         e(c);
     }

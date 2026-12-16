@@ -456,7 +456,8 @@ bool g_curValid = false;
 std::vector<GpuVtx> g_pending;
 std::vector<uint32_t> g_pendingIdx;
 uint64_t g_statDraws = 0, g_statBatches = 0, g_nsGather = 0;
-inline uint64_t now_ns() { return SDL_GetTicksNS(); }
+static const bool kGpuStats = std::getenv("G2_GPU_STATS") != nullptr;
+inline uint64_t now_ns() { return kGpuStats ? SDL_GetTicksNS() : 0; }
 
 void bind_efb_only() { GL(BindFramebuffer)(GL_FRAMEBUFFER, g_efbFbo); GL(Viewport)(0, 0, EFB_W * g_scale, EFB_H * g_scale); }
 
@@ -564,6 +565,7 @@ void set_gl_state(const GxDrawState& d, const GxDrawState* old) {
 // first draw what's pending, and afterwards the full state is sent again.
 void break_batch() { flush(); g_curValid = false; }
 
+
 void bind_efb() {
     GL(BindFramebuffer)(GL_FRAMEBUFFER, g_efbFbo);
     GL(Viewport)(0, 0, EFB_W * g_scale, EFB_H * g_scale);
@@ -657,6 +659,13 @@ bool gpu_init(const GxStateRefs& refs) {
     return g_active;
 }
 
+static SDL_Window* g_hiddenWin = nullptr;
+static SDL_GLContext g_hiddenCtx = nullptr;
+static void (*g_presentHook)() = nullptr;
+void gpu_set_present_hook(void (*hook)()) { g_presentHook = hook; }
+void gpu_headless_release() { if (g_hiddenWin) SDL_GL_MakeCurrent(g_hiddenWin, nullptr); }
+void gpu_headless_bind() { if (g_hiddenWin) SDL_GL_MakeCurrent(g_hiddenWin, g_hiddenCtx); }
+
 bool gpu_init_headless(const GxStateRefs& refs) {
     if (!SDL_Init(SDL_INIT_VIDEO)) return false;
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -667,28 +676,44 @@ bool gpu_init_headless(const GxStateRefs& refs) {
     SDL_GLContext ctx = SDL_GL_CreateContext(w);
     if (!ctx) return false;
     SDL_GL_MakeCurrent(w, ctx);
+    g_hiddenWin = w; g_hiddenCtx = ctx;
     return gpu_init(refs);
 }
 
-void gpu_draw(const GpuVtx* v, int nv, const uint32_t* idx, int ni) {
-    if (!g_active || ni < 3) return;
+static bool g_stateDirty = true;
+void gpu_state_dirty() { g_stateDirty = true; }
+
+GpuVtx* gpu_begin_draw(int nv, int ni, uint32_t** idx, uint32_t* base) {
+    if (!g_active || ni < 3) return nullptr;
     g_statDraws++;
-    static GxDrawState next;
-    uint64_t t0 = now_ns();
-    gather_state(next);                       // may upload textures (which ends the batch)
-    g_nsGather += now_ns() - t0;
-    if (!g_curValid || std::memcmp(&next, &g_cur, sizeof next) != 0) {
-        flush();
-        bind_efb_only();
-        GL(Enable)(GL_DEPTH_TEST); GL(Enable)(GL_SCISSOR_TEST);
-        set_gl_state(next, g_curValid ? &g_cur : nullptr);
-        g_cur = next; g_curValid = true;
+    if (g_stateDirty || !g_curValid) {
+        static GxDrawState next;
+        uint64_t t0 = now_ns();
+        gather_state(next);                       // may upload textures (which ends the batch)
+        g_nsGather += now_ns() - t0;
+        g_stateDirty = false;
+        if (!g_curValid || std::memcmp(&next, &g_cur, sizeof next) != 0) {
+            flush();
+            bind_efb_only();
+            GL(Enable)(GL_DEPTH_TEST); GL(Enable)(GL_SCISSOR_TEST);
+            set_gl_state(next, g_curValid ? &g_cur : nullptr);
+            g_cur = next; g_curValid = true;
+        }
     }
-    uint32_t base = (uint32_t)g_pending.size();
-    g_pending.insert(g_pending.end(), v, v + nv);
+    *base = (uint32_t)g_pending.size();
+    g_pending.resize(g_pending.size() + (size_t)nv);
     size_t at = g_pendingIdx.size();
     g_pendingIdx.resize(at + (size_t)ni);
-    for (int i = 0; i < ni; i++) g_pendingIdx[at + i] = base + idx[i];
+    *idx = g_pendingIdx.data() + at;
+    return g_pending.data() + *base;
+}
+
+void gpu_draw(const GpuVtx* v, int nv, const uint32_t* idx, int ni) {
+    uint32_t* io; uint32_t base;
+    GpuVtx* out = gpu_begin_draw(nv, ni, &io, &base);
+    if (!out) return;
+    std::memcpy(out, v, sizeof(GpuVtx) * (size_t)nv);
+    for (int i = 0; i < ni; i++) io[i] = base + idx[i];
 }
 
 static bool g_readback = std::getenv("G2_SAVE_FRAMES") != nullptr;
@@ -778,6 +803,12 @@ bool gpu_efb_copy(uint32_t ctrl) {
 
 void gpu_frame_done() {
     g_frame++;
+    g_stateDirty = true;   // textures are checked again each frame
+    if (g_presentHook) g_presentHook();
+    extern uint64_t g_nsVerts, g_nsPack, g_nsSubmit, g_vertsDone;
+    if (std::getenv("G2_GPU_STATS") && g_frame % 300 == 0)
+        std::fprintf(stderr, "[gpu] per frame: %.0f vertices, maths %.2f ms, packing %.2f ms, handing over %.2f ms\n",
+                     g_vertsDone / 300.0, g_nsVerts / 300e6, g_nsPack / 300e6, g_nsSubmit / 300e6), g_nsVerts = g_nsPack = g_nsSubmit = g_vertsDone = 0;
     if (std::getenv("G2_GPU_STATS") && g_frame % 300 == 0)
         std::fprintf(stderr, "[gpu] per frame: %.0f draws in %.0f batches, %zu textures cached, state %.2f ms\n",
                      g_statDraws / 300.0, g_statBatches / 300.0, g_texCache.size(), g_nsGather / 300.0 / 1e6), g_statDraws = g_statBatches = g_nsGather = 0;
