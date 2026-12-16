@@ -8,3 +8,6 @@ generated/
 build/
 build-*/
 *.bmp
+dist/
+lubba.log
+build-config.log
