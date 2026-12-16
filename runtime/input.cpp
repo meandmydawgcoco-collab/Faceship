@@ -134,6 +134,16 @@ void poll_live_file() {
                         continue;
                     }
                 }
+                {   // "!find XXXXXXXX": list (up to 16) word-aligned places in main memory holding this word
+                    unsigned v = 0;
+                    if (std::sscanf(line.c_str(), "!find %x", &v) == 1) {
+                        int hits = 0;
+                        for (uint32_t a = 0x80000000u; a < 0x81800000u && hits < 16; a += 4)
+                            if (ld32(a) == v) { std::fprintf(stderr, "[find] %08X at %08X\n", v, a); hits++; }
+                        std::fprintf(stderr, "[find] %d found\n", hits);
+                        continue;
+                    }
+                }
                 if (std::sscanf(line.c_str(), "%llu:%127s", &n, names) == 2) g_liveQueue.push_back({n, names});
             }
         }

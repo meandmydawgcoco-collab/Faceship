@@ -196,7 +196,11 @@ $env:G2_LIVE_SHOT="shot.bmp"   # keep saving the current picture (every 15 frame
 $env:G2_WATCH="81231340:4"     # print a memory value whenever it changes
 $env:G2_INPUT_LIVE_STEP="1"    # with G2_INPUT_LIVE: pause whenever the commands run out, save the picture then
                                #   (shot.bmp.txt also gives Mario's position); extra command lines:
-                               #   "!log" describes every draw of the next picture, "!mv 0 300 0" moves Mario
+                               #   "!log" describes every draw of the next picture, "!mv 0 300 0" moves Mario,
+                               #   "!peek 80001234 8" prints memory words, "!find 8066F918" lists where a word is,
+                               #   "!skipblend 56F9" hides draws with that blend mode ("!skipblend" alone undoes it)
+$env:G2_SHOT_RANGE="6800-6830,9000-9030"   # with G2_LIVE_SHOT: keep a numbered copy (rb_FRAME.bmp) in those game frames
+$env:G2_LOG_AT=6813            # describe every draw of the picture made at game frame 6813
 build\galaxy2.exe --interp-selftest main.dol   # compare the translated code with the built-in interpreter
 ```
 
