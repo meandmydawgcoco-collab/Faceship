@@ -230,7 +230,11 @@ void input_game_frame() {
         g_liveQueue.erase(g_liveQueue.begin());
         std::fprintf(stderr, "[input] frame %llu: live %s for %llu frames\n", (unsigned long long)g_frame, g_liveNames.c_str(), (unsigned long long)(g_liveEnd - g_frame));
     }
-    if (g_frame < g_liveEnd && g_liveNames != "-") apply_names(st, g_liveNames);
+    // While a step has ended and the picture for it is still being taken (a frame
+    // or two), keep holding its buttons: letting go there broke held actions
+    // such as Yoshi's tongue (B must stay down the whole time).
+    bool betweenSteps = step && g_frame > scriptEnd && g_frame >= g_liveEnd && g_liveQueue.empty();
+    if ((g_frame < g_liveEnd || betweenSteps) && g_liveNames != "-") apply_names(st, g_liveNames);
     g_out = st;
 }
 
