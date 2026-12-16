@@ -149,6 +149,22 @@ build\galaxy2.exe --gx-selftest
 $env:G2_SAVE_FRAMES=60
 ```
 
+**The PC menu.** Press both sticks in together (L3 + R3), or F1 / Esc on a keyboard, to pause and open the PC menu. Move with the D-pad or left stick, A to choose, B to go back or close, LB / RB to change tab. It has:
+
+- **Game**: resume, *Lift Mario up* and *Save / Return to saved position* (for when you are stuck), game speed, screenshot (saved in `screenshots` next to `galaxy2.exe`), restart, quit.
+- **Display**: full screen, stretch, widescreen, V-Sync, resolution, texture pack, frame-rate counter, pop-up messages.
+- **Sound**: volume, mute, mute when in the background.
+- **Controls**: pointer speed, invert pointer, stick dead zone, pause when in the background.
+- **Cheats**: infinite health, infinite lives, moon jump, +100 Star Bits, +10 lives, and codes from a codes file (below).
+- **Help**: controls, moves, the pointer, Yoshi, Launch Stars, health and lives, "I am stuck", and notes on this PC version.
+- **Debug**: Mario's position, performance details, frame pacing, CPU renderer, saving the game's textures, renderer details.
+
+Settings are kept in `galaxy2_settings.ini` next to `galaxy2.exe` (delete it to go back to the defaults). Settings marked RESTART take effect after *Game > Restart*.
+
+**Cheat codes file.** Put Gecko codes for SB4E01 in `cheats\SB4E01.txt` next to `galaxy2.exe`: a `$Name` line, optional `*description` lines, then the code lines (`XXXXXXXX YYYYYYYY`). Then choose *Cheats > Reload codes*. Only codes that change game data can work. Codes that patch the game's program (C2 codes, or writes into 0x80004000-0x80643D20) are listed but greyed out, because the program has been translated to PC code. Two published codes were tested and work: *99 Lives* (`00E40E78 00000063`) and *999 Coins* (`04A75D00 000003E7`), both from GeckoCodes.org.
+
+Live test commands (for developers): `!menu open|up|down|left|right|a|b|lb|rb` in the `G2_INPUT_LIVE` file presses menu keys. They also work while the menu has the game paused. With `G2_LIVE_SHOT=shot.bmp`, the menu or read-outs are saved as `shot.bmp_menu.bmp` (1280x720). `$env:G2_GPU_STATS=1` now also prints pictures per second.
+
 **Graphics settings.** The game is drawn on the graphics chip (OpenGL) at a multiple of the Wii's resolution, chosen from your screen (1080p: 2x, 1440p: 3x, 4K: 5x). Drawing runs on its own CPU core, like Dolphin's "dual core".
 
 ```
