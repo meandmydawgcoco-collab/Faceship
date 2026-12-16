@@ -192,9 +192,21 @@ void texgen(Vtx& v) {
         bool stq = (g >> 1) & 1;
         uint32_t src = (g >> 7) & 31;
         float in[4] = {0, 0, 1, 1};
-        if (src == 0) { in[0] = v.mx; in[1] = v.my; in[2] = v.mz; in[3] = 1; }            // position
-        else if (src >= 5 && src <= 12) { in[0] = v.raw[src - 5][0]; in[1] = v.raw[src - 5][1]; in[2] = 1; in[3] = 1; }
-        if (((g >> 4) & 7) != 0) { v.s[i] = in[0]; v.t[i] = in[1]; continue; }  // emboss / colour texgens: pass-through for now
+        if (src == 0) { in[0] = v.mx; in[1] = v.my; in[2] = v.mz; }                         // position
+        else if (src == 1 || src == 3 || src == 4) { in[0] = v.nx; in[1] = v.ny; in[2] = v.nz; }   // normal (binormals: normal for now)
+        else if (src >= 5 && src <= 12) { in[0] = v.raw[src - 5][0]; in[1] = v.raw[src - 5][1]; }
+        if (!((g >> 2) & 1)) in[2] = 1.0f;   // input form "AB11": the third input is 1
+        uint32_t type = (g >> 4) & 7;
+        if (type == 1) {   // emboss: the coordinate of an earlier texgen (the light offset is left out)
+            uint32_t from = (g >> 12) & 7;
+            if (from < i) { v.s[i] = v.s[from]; v.t[i] = v.t[from]; v.q[i] = v.q[from]; }
+            continue;
+        }
+        if (type == 2 || type == 3) {   // colour channel 0 / 1 red and green as s and t
+            const uint8_t* c = type == 2 ? &v.r : v.c1;
+            v.s[i] = c[0] / 255.0f; v.t[i] = c[1] / 255.0f; v.q[i] = 1.0f;
+            continue;
+        }
         int idx = v.texMtx[i];
         if (idx < 0) idx = i < 4 ? (int)((xfReg[0x18] >> (6 + 6 * i)) & 63) : (int)((xfReg[0x19] >> (6 * (i - 4))) & 63);
         const uint32_t* M = &xfMem[(idx * 4) & 0x3FF];
