@@ -16,7 +16,11 @@ void interp_call(Ctx* c, uint32_t target);
 extern bool g_mmioMuted;   // mmio.cpp
 
 // Only straight-line functions that touch nothing but registers and memory.
+extern const uint32_t g_hleAddrs[];   // generated/hle_glue.cpp, ends with 0
+
 static bool suitable(uint32_t start, uint32_t end) {
+    for (const uint32_t* h = g_hleAddrs; *h; h++)
+        if (*h == start) return false;      // replaced by hand-written code: nothing to compare
     if (end - start > 0x400) return false;
     bool sawBlr = false;
     for (uint32_t pc = start; pc < end; pc += 4) {

@@ -541,6 +541,8 @@ def main():
         g.write('// Connects replaced game functions to runtime/hle.cpp\n#include "funcs.h"\n\n')
         for a in sorted(hle):
             g.write("void HLE_%s(Ctx*);\nvoid %s(Ctx* c) { HLE_%s(c); }\n" % (hle[a], fn(a), hle[a]))
+        # addresses of the replaced functions (the interpreter self-test skips them)
+        g.write("\nextern const uint32_t g_hleAddrs[] = {%s 0 };\n" % "".join(" 0x%08Xu," % a for a in sorted(hle)))
     files.append("hle_glue.cpp")
     with OutFile(os.path.join(out_dir, "func_table.cpp")) as t:
         t.write('#include "funcs.h"\n#include "func_table.h"\n\nconst FuncEntry g_funcTable[] = {\n')
