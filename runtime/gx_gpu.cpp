@@ -115,7 +115,10 @@ GLuint g_efbFbo, g_efbColor, g_efbDepth;
 GLuint g_prog, g_vao, g_vbo, g_ibo, g_white, g_quadVao;
 GLuint g_presentProg, g_copyProg, g_copyFbo, g_readFbo, g_readTex;
 GLint u_constAlpha;
-GLint u_stages, u_stage, u_reg, u_konst, u_swap, u_alpha, u_tex[8];
+GLint u_stages, u_stage, u_reg, u_konst, u_swap, u_alpha, u_tex[8], u_ztex, u_zbias;
+struct ProgLocs { GLuint prog; GLint stages, stage, reg, konst, swap, alpha, constAlpha, ztex, zbias; };
+ProgLocs g_progs[2];   // [0] plain TEV, [1] with depth from a z texture
+int g_progIdx = -1;
 GLint u_copyFmt, u_copyDepth, u_copyIntensity, u_copyNoAlpha, u_copyRect, u_copySrc;
 GLint u_presentRect;
 uint64_t g_frame = 1;
@@ -153,6 +156,8 @@ uniform ivec4 uKonst[4];
 uniform uvec4 uSwap[4];
 uniform uint uAlpha;
 uniform uint uConstAlpha;
+uniform uint uZtex;          // BP 0xF5: z texture format (bits 0-1) and operation (bits 2-3)
+uniform int uZbias;          // BP 0xF4
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uTex4; uniform sampler2D uTex5; uniform sampler2D uTex6; uniform sampler2D uTex7;
 
@@ -191,6 +196,7 @@ bool acmp(uint op, int a, int ref) {
 void main() {
     ivec4 reg[4]; reg[0] = uReg[0]; reg[1] = uReg[1]; reg[2] = uReg[2]; reg[3] = uReg[3];
     ivec4 c0 = ivec4(vC0), c1 = ivec4(vC1);
+    ivec4 lastTex = ivec4(0);
     for (int i = 0; i < uStages; i++) {
         uvec4 st = uStage[i];
         uint cenv = st.x, aenv = st.y, tref = st.z;
@@ -200,6 +206,7 @@ void main() {
         if (texOn) { vec3 t = tcoord(coord); texRaw = ivec4(tsample(map, t.xy / t.z) * 255.0 + 0.5); }
         if (chan == 0u) rasRaw = c0; else if (chan == 1u) rasRaw = c1;
         ivec4 tex = swz(texRaw, (aenv >> 2) & 3u), ras = swz(rasRaw, aenv & 3u);
+        if (texOn) lastTex = tex;
         ivec3 cin[4]; int ain[4];
         for (int j = 0; j < 4; j++) {          // j: 0 = a, 1 = b, 2 = c, 3 = d
             uint sel = (cenv >> uint(12 - 4 * j)) & 15u;
@@ -265,6 +272,14 @@ void main() {
     if (!pass) discard;
     if ((uConstAlpha & 256u) != 0u) outc.a = int(uConstAlpha & 255u);   // BP 0x42: fixed alpha written to the EFB
     oColor = vec4(outc) / 255.0;
+#ifdef ZTEX
+    // Z texture: the last texture sampled sets (replace) or offsets (add) the pixel's depth.
+    // The game uses it to reset the depth buffer with a full-screen quad.
+    uint zfmt = uZtex & 3u, zop = (uZtex >> 2) & 3u;
+    int zt = zfmt == 0u ? lastTex.a : zfmt == 1u ? lastTex.r + lastTex.a * 256 : lastTex.r * 65536 + lastTex.g * 256 + lastTex.b;
+    float zc = zop == 1u ? gl_FragCoord.z * 16777215.0 + float(zt + uZbias) : float(zt + uZbias);
+    gl_FragDepth = clamp(zc, 0.0, 16777215.0) / 16777215.0;
+#endif
 }
 )";
 
@@ -510,7 +525,7 @@ GLenum blend_factor(uint32_t f, bool src, bool noAlpha = false) {
 struct GxDrawState {
     GLuint st[64]; GLint reg[16], kon[16]; GLuint sw[16]; GLuint alpha; GLint stages;
     GLuint depthFunc, depthMask, colorMask, blend, cull;   // packed pixel-unit settings
-    GLuint constAlpha;
+    GLuint constAlpha, ztex; GLint zbias;
     GLint sc[4];
     GLuint tex[8], wrap[8], filt[8];
 };
@@ -555,9 +570,12 @@ void gather_state(GxDrawState& d) {
     }
     d.alpha = bp[0xF3] & 0xFFFFFF;
     d.constAlpha = bp[0x42] & 0x1FF;
+    d.ztex = ((bp[0xF5] >> 2) & 3) ? (bp[0xF5] & 0xF) : 0;
+    d.zbias = d.ztex ? (int32_t)(bp[0xF4] & 0xFFFFFF) : 0;
     uint32_t zm = bp[0x40];
     d.depthFunc = (zm & 1) ? GL_NEVER + ((zm >> 1) & 7) : GL_ALWAYS;
     d.depthMask = (zm >> 4) & 1;
+    { static const bool noDepth = std::getenv("G2_DBG_NODEPTH") != nullptr; if (noDepth) d.depthFunc = GL_ALWAYS; }
     uint32_t bm = bp[0x41];
     d.colorMask = ((bm >> 3) & 1) | ((bm >> 4) & 1) << 1;
     uint32_t pixfmt = bp[0x43] & 7;
@@ -605,17 +623,25 @@ void set_gl_state(const GxDrawState& d, const GxDrawState* old) {
     }
     if (all || d.cull != old->cull) {
         if (d.cull == 0) GL(Disable)(GL_CULL_FACE);
-        else { GL(Enable)(GL_CULL_FACE); GL(FrontFace)(GL_CW); GL(CullFace)(d.cull == 1 ? GL_BACK : d.cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK); }
+        else { GL(Enable)(GL_CULL_FACE); GL(FrontFace)(GL_CCW);   /* screen row 0 is at the bottom of our render target, which mirrors the winding: the Wii's clockwise front faces arrive counter-clockwise */ GL(CullFace)(d.cull == 1 ? GL_BACK : d.cull == 2 ? GL_FRONT : GL_FRONT_AND_BACK); }
     }
     if (all || std::memcmp(d.sc, old->sc, sizeof d.sc)) GL(Scissor)(d.sc[0], d.sc[1], d.sc[2], d.sc[3]);
+    int pi = d.ztex ? 1 : 0;
+    const ProgLocs& L = g_progs[pi];
+    bool allU = all || pi != g_progIdx;      // each program keeps its own uniform values
+    if (pi != g_progIdx) { g_progIdx = pi; g_prog = L.prog; }
     GL(UseProgram)(g_prog);
-    if (all || d.stages != old->stages) GL(Uniform1i)(u_stages, d.stages);
-    if (all || std::memcmp(d.st, old->st, sizeof d.st)) GL(Uniform4uiv)(u_stage, 16, d.st);
-    if (all || std::memcmp(d.reg, old->reg, sizeof d.reg)) GL(Uniform4iv)(u_reg, 4, d.reg);
-    if (all || std::memcmp(d.kon, old->kon, sizeof d.kon)) GL(Uniform4iv)(u_konst, 4, d.kon);
-    if (all || std::memcmp(d.sw, old->sw, sizeof d.sw)) GL(Uniform4uiv)(u_swap, 4, d.sw);
-    if (all || d.alpha != old->alpha) GL(Uniform1ui)(u_alpha, d.alpha);
-    if (all || d.constAlpha != old->constAlpha) GL(Uniform1ui)(u_constAlpha, d.constAlpha);
+    if (allU) old = nullptr;
+    bool au = old == nullptr;
+    if (au || d.stages != old->stages) GL(Uniform1i)(L.stages, d.stages);
+    if (au || std::memcmp(d.st, old->st, sizeof d.st)) GL(Uniform4uiv)(L.stage, 16, d.st);
+    if (au || std::memcmp(d.reg, old->reg, sizeof d.reg)) GL(Uniform4iv)(L.reg, 4, d.reg);
+    if (au || std::memcmp(d.kon, old->kon, sizeof d.kon)) GL(Uniform4iv)(L.konst, 4, d.kon);
+    if (au || std::memcmp(d.sw, old->sw, sizeof d.sw)) GL(Uniform4uiv)(L.swap, 4, d.sw);
+    if (au || d.alpha != old->alpha) GL(Uniform1ui)(L.alpha, d.alpha);
+    if (au || d.constAlpha != old->constAlpha) GL(Uniform1ui)(L.constAlpha, d.constAlpha);
+    if (pi == 1) { GL(Uniform1ui)(L.ztex, d.ztex); GL(Uniform1i)(L.zbias, d.zbias); }
+    if (allU) { old = nullptr; all = true; }
     for (int m = 0; m < 8; m++) {
         if (!all && d.tex[m] == old->tex[m] && d.wrap[m] == old->wrap[m] && d.filt[m] == old->filt[m]) continue;
         GL(ActiveTexture)(GL_TEXTURE0 + m);
@@ -648,7 +674,22 @@ int pick_scale() {
 bool setup() {
     if (!load_gl()) return false;
     std::fprintf(stderr, "[gpu] OpenGL: %s (%s)\n", (const char*)GL(GetString)(GL_RENDERER), (const char*)GL(GetString)(GL_VERSION));
-    g_prog = link(kVS, kFS);
+    for (int pi = 0; pi < 2; pi++) {
+        std::string src = kFS;
+        if (pi == 1) src.insert(src.find('\n') + 1, "#define ZTEX 1\n");
+        GLuint pr = link(kVS, src.c_str());
+        if (!pr) return false;
+        ProgLocs& L = g_progs[pi];
+        L.prog = pr;
+        L.stages = GL(GetUniformLocation)(pr, "uStages"); L.stage = GL(GetUniformLocation)(pr, "uStage");
+        L.reg = GL(GetUniformLocation)(pr, "uReg"); L.konst = GL(GetUniformLocation)(pr, "uKonst");
+        L.swap = GL(GetUniformLocation)(pr, "uSwap"); L.alpha = GL(GetUniformLocation)(pr, "uAlpha");
+        L.constAlpha = GL(GetUniformLocation)(pr, "uConstAlpha");
+        L.ztex = GL(GetUniformLocation)(pr, "uZtex"); L.zbias = GL(GetUniformLocation)(pr, "uZbias");
+        GL(UseProgram)(pr);
+        for (int i = 0; i < 8; i++) { char n[16]; std::snprintf(n, sizeof n, "uTex%d", i); GL(Uniform1i)(GL(GetUniformLocation)(pr, n), i); }
+    }
+    g_prog = g_progs[0].prog; g_progIdx = 0;
     g_presentProg = link(kQuadVS, kPresentFS);
     g_copyProg = link(kQuadVS, kCopyFS);
     if (!g_prog || !g_presentProg || !g_copyProg) return false;

@@ -14,6 +14,7 @@
 #include "gx_texture.h"
 #include "raster_pool.h"
 #include "gx_gpu.h"
+static int g_dbgVtx = 0;
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -297,14 +298,19 @@ lit_done:
     else                  { cx = p[0] * x + p[1];     cy = p[2] * y + p[3];     cz = p[4] * z + p[5]; cw = 1.0f; }
     float wd = f_of(xfReg[0x1A]), ht = f_of(xfReg[0x1B]), zr = f_of(xfReg[0x1C]);
     float xo = f_of(xfReg[0x1D]), yo = f_of(xfReg[0x1E]), fz = f_of(xfReg[0x1F]);
+    { if (g_dbgVtx > 0) { g_dbgVtx--; std::fprintf(stderr, "[vtx] pos %.4f %.4f %.4f  proj%s %.5g %.5g %.5g %.5g %.5g %.5g  vp z %.1f far %.1f  cz %.5g cw %.5g\n",
+        x, y, z, xfReg[0x26] ? "(ortho)" : "", p[0], p[1], p[2], p[3], p[4], p[5], zr, fz, cz, cw); } }
     {   // GPU: the viewport as a clip-space transform (EFB row 0 = bottom of the render target)
         const float W = (float)EFB_W, H = (float)EFB_H, Z = 16777215.0f;
         v.gpos[0] = (2.0f * wd / W) * cx + (2.0f * (xo - 342.0f) / W - 1.0f) * cw;
         v.gpos[1] = (2.0f * ht / H) * cy + (2.0f * (yo - 342.0f) / H - 1.0f) * cw;
         v.gpos[2] = (2.0f * zr / Z) * cz + (2.0f * fz / Z - 1.0f) * cw;
         v.gpos[3] = cw;
-        v.gclip[0] = cz + cw;   // the Wii keeps -w <= z <= 0
-        v.gclip[1] = -cz;
+        // the Wii keeps -w <= z <= 0; a little slack so geometry exactly on a plane (like the
+        // full-screen quad that resets depth, at z = -w) is not lost to rounding
+        float eps = 1e-5f * std::fabs(cw);
+        v.gclip[0] = cz + cw + eps;
+        v.gclip[1] = -cz + eps;
     }
     texgen(v);
     if (cw <= 1e-6f) { v.valid = false; return; }          // behind the camera (CPU renderer: no clipping yet)
@@ -523,11 +529,13 @@ void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
     if (!a.valid || !b.valid || !c.valid) { stats.trianglesSkipped++; return; }
     float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     if (std::fabs(area) < 1e-6f) return;
-    // culling (BP 0x00 GENMODE bits 14-15: 1 = cull back, 2 = cull front, 3 = all)
+    // culling (BP 0x00 GENMODE bits 14-15: 1 = cull back, 2 = cull front, 3 = all).
+    // On the Wii, triangles that run clockwise on screen (y pointing down) face the viewer:
+    // that is area > 0 here.
     uint32_t cull = (bp[0x00] >> 14) & 3;
     if (cull == 3) return;
-    if (cull == 1 && area > 0) return;
-    if (cull == 2 && area < 0) return;
+    if (cull == 1 && area < 0) return;
+    if (cull == 2 && area > 0) return;
     // scissor (BP 0x20/0x21); coordinates carry a 342 bias
     int sy0 = (int)(bp[0x20] & 0x7FF) - 342, sx0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;   // BP 0x20: top in bits 0-10, left in 12-22
     int sy1 = (int)(bp[0x21] & 0x7FF) - 342, sx1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
@@ -561,16 +569,17 @@ void efb_copy_software(uint32_t ctrl);
 static const long kLogFrame = std::getenv("G2_GX_LOG_FRAME") ? std::atol(std::getenv("G2_GX_LOG_FRAME")) : -1;
 static bool log_this_frame() { return kLogFrame >= 0 && (long)stats.xfbCopies == kLogFrame; }
 static void log_draw(uint32_t prim, uint32_t count, const Vtx* v) {
-    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; int behind = 0;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f; int behind = 0;
     for (uint32_t i = 0; i < count; i++) {
         float w = v[i].gpos[3]; if (w <= 1e-6f) { behind++; continue; }
+        z0 = std::min(z0, v[i].gpos[2] / w); z1 = std::max(z1, v[i].gpos[2] / w);
         float sx = (v[i].gpos[0] / w + 1) * 0.5f * EFB_W, sy = (v[i].gpos[1] / w + 1) * 0.5f * EFB_H;
         x0 = std::min(x0, sx); x1 = std::max(x1, sx); y0 = std::min(y0, sy); y1 = std::max(y1, sy);
     }
     int stages = (int)((bp[0x00] >> 10) & 15) + 1, ntex = (int)((bp[0x00] >> 4) & 15), nch = (int)(xfReg[0x09] & 3);
-    std::fprintf(stderr, "[draw] prim %02X n=%u box (%.0f,%.0f)-(%.0f,%.0f)%s | tev %d tex %d chans %d texgens %u | z %03X blend %04X alpha %06X | c0 %02X%02X%02X%02X\n",
+    std::fprintf(stderr, "[draw] prim %02X n=%u box (%.0f,%.0f)-(%.0f,%.0f)%s | tev %d tex %d chans %d texgens %u | z %03X blend %04X alpha %06X | c0 %02X%02X%02X%02X | z %.5f..%.5f ztex %X bias %06X cull %u sc %06X %06X\n",
         prim, count, x0, y0, x1, y1, behind ? " (some behind)" : "", stages, ntex, nch, xfReg[0x3F] & 15,
-        bp[0x40] & 0xFFF, bp[0x41] & 0xFFFF, bp[0xF3] & 0xFFFFFF, v[0].r, v[0].g, v[0].b, v[0].a);
+        bp[0x40] & 0xFFF, bp[0x41] & 0xFFFF, bp[0xF3] & 0xFFFFFF, v[0].r, v[0].g, v[0].b, v[0].a, z0, z1, bp[0xF5] & 0xFFFFFF, bp[0xF4] & 0xFFFFFF, (bp[0x00] >> 14) & 3, bp[0x20] & 0xFFFFFF, bp[0x21] & 0xFFFFFF);
     for (int i = 0; i < stages; i++) {
         uint32_t tref = (bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0)) & 0xFFF;
         std::fprintf(stderr, "    stage %d: color %06X alpha %06X  tex map %u%s coord %u, ras %u\n", i,
@@ -708,7 +717,36 @@ void gx_on_xf_indexed(uint32_t op, uint32_t value) {
 }
 
 uint64_t g_nsVerts = 0, g_nsPack = 0, g_nsSubmit = 0, g_vertsDone = 0;
+// G2_GX_DUMP_AT=100,2000,...: in the logged frame, save the screen buffer (colour and
+// alpha) as it is just before those draws: efb_00100.bmp / efba_00100.bmp.
+void save_bmp(const char* path, const uint32_t* px, int w, int h);
+static void maybe_dump_efb() {
+    static long frame = -1, idx = 0;
+    static std::vector<long> at = [] {
+        std::vector<long> v; const char* e = std::getenv("G2_GX_DUMP_AT");
+        while (e && *e) { v.push_back(std::atol(e)); e = std::strchr(e, ','); if (e) e++; }
+        return v;
+    }();
+    if (at.empty() || !gpu_active()) return;
+    if (frame != (long)stats.xfbCopies) { frame = (long)stats.xfbCopies; idx = 0; }
+    long i = idx++;
+    if (std::find(at.begin(), at.end(), i) == at.end()) return;
+    std::vector<uint32_t> px(640 * 528), al(640 * 528);
+    gpu_read_efb(0, 0, 640, 528, px.data());
+    std::vector<uint32_t> flip(640 * 528);
+    for (int y = 0; y < 528; y++) for (int x = 0; x < 640; x++) {
+        uint32_t p = px[(527 - y) * 640 + x]; flip[y * 640 + x] = p;
+        uint32_t a = p & 0xFF; al[y * 640 + x] = a << 24 | a << 16 | a << 8;
+    }
+    uint64_t sum = 0; for (uint32_t q : px) sum = sum * 31 + q;
+    std::fprintf(stderr, "[efbdump] draw %ld frame %ld sum %016llX\n", i, frame, (unsigned long long)sum);
+    char name[64];
+    std::snprintf(name, sizeof name, "efb_%05ld.bmp", i); save_bmp(name, flip.data(), 640, 528);
+    std::snprintf(name, sizeof name, "efba_%05ld.bmp", i); save_bmp(name, al.data(), 640, 528);
+}
+
 void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
+    if (log_this_frame()) { maybe_dump_efb(); static int n = 0; if (n++ < 3 || n == 90) g_dbgVtx = 2; }
     GxTimer timer(g_gxStats.nsDraw);
     auto tA = prof_now();
     Reader r{data};
