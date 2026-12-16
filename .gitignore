@@ -7,3 +7,4 @@ generated/
 # Build output
 build/
 build-*/
+*.bmp

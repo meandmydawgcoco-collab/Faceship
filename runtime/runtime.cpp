@@ -119,14 +119,49 @@ void psq_store(Ctx* c, uint32_t ea, int w, int i, const PS* in) {
 }
 
 // ---------------------------------------------------------------- tracing (config/SB4E01/trace.txt)
+// G2_TRACE_FAILS=1: print a traced call only when it returns 0 (e.g. a failed allocation).
+#include <vector>
 static thread_local int g_traceDepth = 0;
+static bool g_traceFailsOnly = std::getenv("G2_TRACE_FAILS") != nullptr;
+struct TraceFrame { uint32_t a[4], lr; };
+static std::vector<TraceFrame> g_traceStack;
+// G2_TRACE_ONCE=1: print each traced function only the first time it runs
+// (with the game frame), e.g. to see which screens/states the game goes through.
+#include <unordered_set>
+#include "input.h"
+static bool g_traceOnce = std::getenv("G2_TRACE_ONCE") != nullptr;
 void trace_enter(uint32_t addr, const char* name, Ctx* c) {
-    std::fprintf(stderr, "[trace]%*s> %s(%08X, %08X, %08X, %08X) from %08X\n", g_traceDepth * 2, "", name,
+    if (g_traceOnce) {
+        static std::unordered_set<uint32_t> seen;
+        if (seen.insert(addr).second)
+            std::fprintf(stderr, "[trace] frame %llu: first call of %s\n", (unsigned long long)input_frame_count(), name);
+        return;
+    }
+    if (g_traceFailsOnly) { g_traceStack.push_back({{c->r[3], c->r[4], c->r[5], c->r[6]}, c->lr}); return; }
+    std::fprintf(stderr, "[trace]%*s> %s(%08X, %08X, %08X, %08X) from %08X", g_traceDepth * 2, "", name,
                  c->r[3], c->r[4], c->r[5], c->r[6], c->lr);
-    (void)addr; g_traceDepth++;
+    static bool stack = std::getenv("G2_TRACE_STACK") != nullptr;   // also print who called the caller
+    if (stack) {
+        uint32_t sp = c->r[1];
+        for (int i = 0; i < 8 && sp >= 0x80000000u && sp < 0x81800000u; i++) {
+            sp = ld32(sp);
+            if (sp < 0x80000000u || sp >= 0x81800000u) break;
+            std::fprintf(stderr, " %08X", ld32(sp + 4));
+        }
+    }
+    std::fprintf(stderr, "\n");
+    g_traceDepth++;
 }
 void trace_exit(uint32_t addr, const char* name, Ctx* c) {
+    (void)addr;
+    if (g_traceOnce) return;
+    if (g_traceFailsOnly) {
+        if (g_traceStack.empty()) return;
+        TraceFrame t = g_traceStack.back(); g_traceStack.pop_back();
+        if (c->r[3] == 0)
+            std::fprintf(stderr, "[trace] %s(%08X, %08X, %08X, %08X) from %08X returned 0\n", name, t.a[0], t.a[1], t.a[2], t.a[3], t.lr);
+        return;
+    }
     g_traceDepth--;
     std::fprintf(stderr, "[trace]%*s< %s = %08X\n", g_traceDepth * 2, "", name, c->r[3]);
-    (void)addr;
 }

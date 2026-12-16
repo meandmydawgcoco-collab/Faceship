@@ -62,8 +62,12 @@ static void deliver(Ctx* c) {
 }
 
 // A loop in game code noticed g_irqPending: deliver now, if interrupts are on.
+Ctx* volatile g_lastPollCtx = nullptr;
+volatile uint32_t g_lastEnabledPollLr = 0;   // for the hang watchdog in timers.cpp
 void irq_poll(Ctx* c) {
+    g_lastPollCtx = c;
     if (!(c->msr & MSR_EE) || g_delivering) return;
+    g_lastEnabledPollLr = c->lr;
     g_irqPending = 0;
     deliver_from_poll(c);
 }

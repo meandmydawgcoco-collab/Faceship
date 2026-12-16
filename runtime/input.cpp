@@ -7,7 +7,8 @@
 //
 // means "hold A during game frames 600-610 and 900-905, push the stick up
 // during 1200-1400". Names: A B 1 2 PLUS MINUS HOME UP DOWN LEFT RIGHT Z C
-// SHAKE STICKUP STICKDOWN STICKLEFT STICKRIGHT. Several names: "A+Z".
+// SHAKE STICKUP STICKDOWN STICKLEFT STICKRIGHT, and @x,y to point the remote
+// at a screen position (-1..1 each, e.g. "@0.5,-0.2"). Several names: "A+Z".
 #include "input.h"
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +56,10 @@ void apply(InputState& st, const std::string& names) {
             {"Z", WB_Z}, {"C", WB_C}};
         for (auto& b : btn) if (n == b.name) st.buttons |= b.bit;
         if (n == "SHAKE") st.shake = true;
+        float px, py;   // "@x,y": point the Wii Remote at screen position x,y (-1..1, y down)
+        if (n.size() > 1 && n[0] == '@' && std::sscanf(n.c_str() + 1, "%f,%f", &px, &py) == 2) {
+            st.ptrX = px; st.ptrY = py; st.ptrValid = true;
+        }
         if (n == "STICKUP") st.stickY = 1;
         if (n == "STICKDOWN") st.stickY = -1;
         if (n == "STICKLEFT") st.stickX = -1;

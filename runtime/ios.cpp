@@ -4,6 +4,7 @@
 // file") to IOS through a mailbox and waits for an interrupt. Here, the game's
 // IOS_Open / IOS_Read / IOS_Ioctl ... functions are replaced (see hle.txt) and
 // each request is answered immediately by a device handler below.
+#include <cstring>
 #include "ppc.h"
 #include "ios.h"
 #include "events.h"
@@ -165,9 +166,46 @@ struct BluetoothAdapter : IosDevice {
     int32_t ioctlv(uint32_t, uint32_t, uint32_t, uint32_t) override { return IOS_PENDING; }
 };
 
+// /dev/es: the Wii's title manager. Games ask it "which game am I?" and
+// "where is my save folder?"; the NAND library builds every save path from
+// the answer (without it, saves go to "/GameData.bin" and fail).
+static const uint64_t kTitleId = 0x0001000053423445ull;   // 00010000-SB4E
+struct TitleManager : IosDevice {
+    int32_t ioctlv(uint32_t cmd, uint32_t nIn, uint32_t nOut, uint32_t vec) override {
+        auto out = [&](uint32_t i) { return iovec(vec, nIn + i); };
+        switch (cmd) {
+            case 0x07:   // device ID
+                if (nOut >= 1) st32(out(0).addr, 0x0403AC68);
+                return 0;
+            case 0x20:   // title ID of the running game
+                if (nOut >= 1) { st32(out(0).addr, (uint32_t)(kTitleId >> 32)); st32(out(0).addr + 4, (uint32_t)kTitleId); }
+                return 0;
+            case 0x1D: { // data folder of a title
+                uint64_t id = kTitleId;
+                if (nIn >= 1) id = (uint64_t)ld32(iovec(vec, 0).addr) << 32 | ld32(iovec(vec, 0).addr + 4);
+                char path[64];
+                std::snprintf(path, sizeof path, "/title/%08x/%08x/data", (unsigned)(id >> 32), (unsigned)id);
+                if (nOut >= 1) { IoVec o = out(0); for (uint32_t i = 0; i < o.len; i++) st8(o.addr + i, i < std::strlen(path) + 1 ? (uint8_t)path[i] : 0); }
+                return 0;
+            }
+            case 0x16:   // "consumption" (time limits on rented titles): none
+                if (nOut >= 2) st32(out(1).addr, 0);
+                else if (nOut >= 1) st32(out(0).addr, 0);
+                return 0;
+            case 0x1B:   // ticket of the inserted disc: an empty one is fine
+                if (nOut >= 1) { IoVec o = out(0); for (uint32_t i = 0; i < o.len; i++) st8(o.addr + i, 0); }
+                return 0;
+            default:
+                std::fprintf(stderr, "[ios] /dev/es: unhandled ioctlv 0x%X (%u in, %u out) -> 0\n", cmd, nIn, nOut);
+                return 0;
+        }
+    }
+};
+
 static struct RegisterSystemDevices {
     RegisterSystemDevices() {
         ios_register_device("/dev/usb/oh1/57e/305", [](const std::string&, uint32_t) -> std::unique_ptr<IosDevice> { return std::make_unique<BluetoothAdapter>(); });
+        ios_register_device("/dev/es", [](const std::string&, uint32_t) -> std::unique_ptr<IosDevice> { return std::make_unique<TitleManager>(); });
         ios_register_device("/dev/stm/eventhook", [](const std::string&, uint32_t) -> std::unique_ptr<IosDevice> { return std::make_unique<StmEventHook>(); });
         ios_register_device("/dev/stm/immediate", [](const std::string&, uint32_t) -> std::unique_ptr<IosDevice> { return std::make_unique<StmImmediate>(); });
     }

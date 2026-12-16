@@ -75,11 +75,41 @@ static void fire_retrace(Ctx* c) {
     call_guest(c, SYM___VIRetraceHandler, (uint32_t)slot, ld32(0x800000D4));
 }
 
+// Frame pacing. On a Wii the game's main thread finishes a frame well inside
+// 1/60 s and then sleeps until the next video frame; that sleep is when the
+// lower-priority loading threads get the CPU. Our PC version can take longer
+// than 1/60 s per frame, so a "frame done" would always be waiting and the
+// main thread would never sleep - starving the loaders. So a frame signal is
+// held back while the main thread is still busy, and once main sleeps, the
+// other threads get a short guaranteed slice before it is woken again.
+// (The game counts time in frames, so it simply runs slower, never wrong.)
+// G2_NO_PACING=1 turns this off.
+static uint32_t g_mainThread;            // the boot thread: it runs the frame loop
+static uint32_t g_lastCur;
+static Clock::time_point g_switchTime;
+static bool g_holding;
+static bool pacing_hold(Clock::time_point now) {
+    static bool off = std::getenv("G2_NO_PACING") != nullptr;
+    if (off) return false;
+    uint32_t cur = ld32(0x800000E4);
+    if (cur != g_lastCur) { g_lastCur = cur; g_switchTime = now; }
+    if (!g_mainThread) {
+        if (!cur || vi_slot() < 0) return false;
+        g_mainThread = cur;
+        std::fprintf(stderr, "[timers] frame pacing on: main thread %08X\n", cur);
+    }
+    if (cur == 0) return false;                                 // idle: nobody wants the CPU
+    if (now > g_nextRetrace + 6 * kFrame) return false;         // never hold more than ~0.1 s
+    if (cur == g_mainThread) return true;                       // main still working on its frame
+    return now - g_switchTime < std::chrono::milliseconds(3);   // give the others a slice
+}
+
 static void timer_hook(Ctx*) {
     auto now = Clock::now();
     if (g_decArmed && now >= g_decDeadline) { g_decArmed = false; events_post(fire_decrementer); }
     if (g_nextRetrace.time_since_epoch().count() == 0) g_nextRetrace = now + kFrame;
-    if (now >= g_nextRetrace) {
+    g_holding = now >= g_nextRetrace && pacing_hold(now);
+    if (now >= g_nextRetrace && !g_holding) {
         g_nextRetrace += kFrame;
         if (now > g_nextRetrace + 4 * kFrame) g_nextRetrace = now + kFrame;   // fell far behind: skip
         events_post(fire_retrace);
@@ -104,11 +134,33 @@ uint64_t timers_retrace_count() { return g_retraces; }
 
 // A small PC thread that raises the "interrupt due" flag when the next video
 // frame or OS alarm is due, so that game loops stop and let it run.
+// Hang watchdog: if no video frame has happened for 5 seconds, print where
+// the game is looping (the last game code that checked for interrupts).
+extern Ctx* volatile g_lastPollCtx;
+extern volatile uint32_t g_lastEnabledPollLr;
+bool events_in_interrupt();
+static void watchdog_check() {
+    static uint64_t lastCount = 0; static auto lastChange = Clock::now(); static int reports = 0;
+    if (g_retraces != lastCount) { lastCount = g_retraces; lastChange = Clock::now(); return; }
+    if (reports >= 3 || Clock::now() - lastChange < std::chrono::seconds(5)) return;
+    lastChange = Clock::now(); reports++;
+    Ctx* c = g_lastPollCtx;
+    if (!c) return;
+    std::fprintf(stderr, "[watchdog] no video frame for 5 s; game code last seen: lr %08X, interrupts %s, r3 %08X r4 %08X, stack",
+                 c->lr, (c->msr & 0x8000) ? "on" : "OFF", c->r[3], c->r[4]);
+    uint32_t sp = c->r[1];
+    for (int i = 0; i < 10 && sp >= 0x80000000u && sp < 0x81800000u; i++) { sp = ld32(sp); if (sp < 0x80000000u || sp >= 0x81800000u) break; std::fprintf(stderr, " %08X", ld32(sp + 4)); }
+    std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "[watchdog] last check with interrupts on: lr %08X; msr %08X; delivering %d\n", g_lastEnabledPollLr, c->msr, (int)events_in_interrupt());
+    if (reports == 1) { void threads_dump(); threads_dump(); }
+}
 static void clock_thread() {
     for (;;) {
+        watchdog_check();
         auto now = Clock::now();
         auto next = g_nextRetrace.time_since_epoch().count() ? g_nextRetrace : now + kFrame;
         if (g_decArmed && g_decDeadline < next) next = g_decDeadline;
+        if (g_holding && next <= now) next = now + std::chrono::microseconds(500);   // re-check soon, don't spin
         if (next > now) std::this_thread::sleep_until(std::min(next, now + std::chrono::milliseconds(4)));
         if (Clock::now() >= next) events_kick();
     }

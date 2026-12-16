@@ -107,6 +107,10 @@ HLE(OSLoadContext) {
     else {
         t = new GuestThread{nullptr, new Ctx(*c), ctx};
         load_from_guest(t->regs, ctx);
+        // A new thread starts with the machine state OSCreateThread gave it
+        // (interrupts on), not the scheduler's (which runs with them off).
+        // Without this, a thread that busy-waits never lets interrupts in.
+        t->regs->msr = ld32(ctx + CTX_SRR1);
         t->fiber = fiber_create(thread_entry, t, kFiberStack);
         g_byContext[ctx] = t;
         g_byFiber[t->fiber] = t;

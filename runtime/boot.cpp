@@ -3,6 +3,7 @@
 //
 // Games read these to learn the clock speeds, how much memory there is, where
 // free memory starts, and which game disc is inserted.
+#include <cstdlib>
 #include "ppc.h"
 #include "boot.h"
 #include <cstdio>
@@ -32,11 +33,20 @@ void setup_low_memory(const uint8_t* discHeader32) {
     w32(0x80003110, 0x00000000);
     w32(0x80003118, 0x04000000);   // physical MEM2 size: 64 MB
     w32(0x8000311C, 0x04000000);   // simulated MEM2 size
-    w32(0x80003120, 0x93400000);   // end of MEM2 usable by the PPC
-    w32(0x80003124, 0x90000800);   // start of free MEM2
-    w32(0x80003128, 0x933E0000);   // end of free MEM2
-    w32(0x80003130, 0x933E0000);   // IOS IPC buffer start
-    w32(0x80003134, 0x93400000);   // IOS IPC buffer end
+    // A real Wii gives the game about 52 MB of MEM2. Our PC version gives it
+    // 16 MB more by default: with exactly the real amount one of the game's
+    // memory pools runs out when the world map loads (see ROADMAP). The game
+    // sizes its pools from these numbers, so extra room is harmless.
+    // G2_MEM2_EXTRA_MB=0 restores the real amount.
+    uint32_t extra = 16;
+    if (const char* e = std::getenv("G2_MEM2_EXTRA_MB")) extra = (uint32_t)std::atoi(e);
+    if (extra > 64) extra = 64;
+    uint32_t top = 0x93400000u + extra * 0x100000u;
+    w32(0x80003120, top);            // end of MEM2 usable by the PPC
+    w32(0x80003124, 0x90000800);     // start of free MEM2
+    w32(0x80003128, top - 0x20000);  // end of free MEM2
+    w32(0x80003130, top - 0x20000);  // IOS IPC buffer start
+    w32(0x80003134, top);            // IOS IPC buffer end
     w32(0x80003138, 0x00000011);   // Hollywood chip revision
     w32(0x80003140, 0x00380000 | 0x1F); // IOS version the game asked for (IOS56-style value)
     w32(0x80003144, 0x00062507);   // IOS build date

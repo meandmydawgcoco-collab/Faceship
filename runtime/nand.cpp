@@ -150,9 +150,9 @@ struct FileSystem : IosDevice {
                 return FS_OK;
             case 3: case 9: {   // create folder / create file: owner u32, group u16, path[64], permissions
                 std::string np = path_at(in + 6);
-                if (!host_path(np, p)) return FS_EINVAL;
+                if (!host_path(np, p)) { std::fprintf(stderr, "[nand] create %s refused (bad path)\n", np.c_str()); return FS_EINVAL; }
                 if (fs::exists(p, ec)) return FS_EEXIST;
-                if (!fs::exists(p.parent_path(), ec)) return FS_ENOENT;
+                if (!fs::exists(p.parent_path(), ec)) { std::fprintf(stderr, "[nand] create %s: folder missing\n", np.c_str()); return FS_ENOENT; }
                 if (cmd == 3) fs::create_directory(p, ec); else std::ofstream(p, std::ios::binary);
                 std::fprintf(stderr, "[nand] created %s %s\n", cmd == 3 ? "folder" : "file", np.c_str());
                 return FS_OK;
@@ -223,6 +223,13 @@ struct FileSystem : IosDevice {
 struct RegisterNand {
     RegisterNand() {
         write_sysconf();
+        // The game's own save folder, made when a game is installed on a real Wii.
+        std::error_code ec; fs::create_directories(nand_root() / "title" / "00010000" / "53423445" / "data", ec);
+        // A scratch folder every Wii has; IOS empties it at power-on. Games
+        // write saves there first and then move them into place.
+        fs::remove_all(nand_root() / "tmp", ec);
+        fs::create_directories(nand_root() / "tmp", ec);
+        fs::create_directories(nand_root() / "meta", ec);
         ios_register_device("/dev/fs", [](const std::string&, uint32_t) -> std::unique_ptr<IosDevice> { return std::make_unique<FileSystem>(); });
         for (const char* prefix : {"/title/", "/shared2/", "/tmp/", "/meta/", "/sys/"})
             ios_register_device(prefix, [](const std::string& path, uint32_t mode) -> std::unique_ptr<IosDevice> { return std::make_unique<NandFile>(path, mode); });
