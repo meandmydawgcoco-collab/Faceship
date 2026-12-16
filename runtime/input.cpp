@@ -19,6 +19,7 @@
 #include "input.h"
 #include "ppc.h"
 #include "gx_render.h"
+void gx_request_log();
 #include <SDL3/SDL_timer.h>
 #include <algorithm>
 #include <cstdio>
@@ -108,6 +109,7 @@ void poll_live_file() {
                 std::string line = buf.substr(pos, e - pos);
                 pos = e + 1;
                 unsigned long long n = 0; char names[128] = {};
+                if (line.rfind("!log", 0) == 0) { ::gx_request_log(); continue; }
                 if (std::sscanf(line.c_str(), "%llu:%127s", &n, names) == 2) g_liveQueue.push_back({n, names});
             }
         }

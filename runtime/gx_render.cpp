@@ -566,7 +566,8 @@ uint8_t clamp8(float v) { return (uint8_t)std::clamp(v, 0.0f, 255.0f); }
 void efb_copy_software(uint32_t ctrl);
 
 // G2_GX_LOG_FRAME=N: describe every draw and copy of TV picture number N (for finding drawing bugs)
-static const long kLogFrame = std::getenv("G2_GX_LOG_FRAME") ? std::atol(std::getenv("G2_GX_LOG_FRAME")) : -1;
+static long kLogFrame = std::getenv("G2_GX_LOG_FRAME") ? std::atol(std::getenv("G2_GX_LOG_FRAME")) : -1;
+void request_log_next() { kLogFrame = (long)stats.xfbCopies + 1; }
 static bool log_this_frame() { return kLogFrame >= 0 && (long)stats.xfbCopies == kLogFrame; }
 static void log_draw(uint32_t prim, uint32_t count, const Vtx* v) {
     float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f; int behind = 0;
@@ -681,6 +682,9 @@ void efb_copy_software(uint32_t ctrl) {
     }
 }
 }  // namespace
+
+// A "!log" line in the G2_INPUT_LIVE file logs the next TV picture like G2_GX_LOG_FRAME.
+void gx_request_log() { request_log_next(); }
 
 // ---------------------------------------------------------------- hooks from the command reader
 void gx_on_cp(uint32_t reg, uint32_t value) { cp[reg & 0xFF] = value; }
