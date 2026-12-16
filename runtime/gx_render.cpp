@@ -200,6 +200,18 @@ void texgen(Vtx& v) {
         float s0 = f_of(M[0]) * in[0] + f_of(M[1]) * in[1] + f_of(M[2]) * in[2] + f_of(M[3]) * in[3];
         float t0 = f_of(M[4]) * in[0] + f_of(M[5]) * in[1] + f_of(M[6]) * in[2] + f_of(M[7]) * in[3];
         float q0 = stq ? f_of(M[8]) * in[0] + f_of(M[9]) * in[1] + f_of(M[10]) * in[2] + f_of(M[11]) * in[3] : 1.0f;
+        if (xfReg[0x12] & 1) {   // "dual texture transform": optional normalise, then a post matrix (XF 0x500+)
+            uint32_t post = xfReg[0x50 + i];
+            float a0 = s0, a1 = t0, a2 = stq ? q0 : 1.0f;
+            if ((post >> 8) & 1) {
+                float l = std::sqrt(a0 * a0 + a1 * a1 + a2 * a2);
+                if (l > 1e-12f) { a0 /= l; a1 /= l; a2 /= l; }
+            }
+            const uint32_t* P = &xfMem[0x500 + ((post & 63) * 4) % 0x100];
+            s0 = f_of(P[0]) * a0 + f_of(P[1]) * a1 + f_of(P[2]) * a2 + f_of(P[3]);
+            t0 = f_of(P[4]) * a0 + f_of(P[5]) * a1 + f_of(P[6]) * a2 + f_of(P[7]);
+            q0 = f_of(P[8]) * a0 + f_of(P[9]) * a1 + f_of(P[10]) * a2 + f_of(P[11]);
+        }
         if (std::fabs(q0) < 1e-6f) q0 = 1e-6f;
         v.s[i] = s0; v.t[i] = t0; v.q[i] = q0;
     }

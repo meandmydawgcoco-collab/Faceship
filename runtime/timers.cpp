@@ -42,6 +42,17 @@ static void fire_retrace(Ctx* c) {
     mmio_poke32(0xCC002030, mmio_peek32(0xCC002030) | 0x80000000u);
     g_retraces++;
     window_present();
+    {   // G2_SAVE_FRAMES=N: every N video frames (default 300) save the TV picture as frame_NNNNN.bmp
+        static const char* sv = std::getenv("G2_SAVE_FRAMES");
+        static const uint64_t every = sv ? (std::atoi(sv) > 1 ? (uint64_t)std::atoi(sv) : 300) : 0;
+        const RenderStats& rs = render_stats();
+        if (every && g_retraces % every == 0 && rs.lastXfb && rs.lastXfbWidth && rs.lastXfbHeight) {
+            std::vector<uint32_t> px(rs.lastXfbWidth * rs.lastXfbHeight);
+            render_xfb_to_rgba(rs.lastXfb, rs.lastXfbWidth, rs.lastXfbHeight, rs.lastXfbStride, px.data());
+            char name[64]; std::snprintf(name, sizeof name, "frame_%05llu.bmp", (unsigned long long)g_retraces);
+            save_bmp(name, px.data(), (int)rs.lastXfbWidth, (int)rs.lastXfbHeight);
+        }
+    }
     if (g_retraces % 300 == 0)   // every ~5 seconds: a status line for developers
         std::fprintf(stderr, "[status] %llu video frames | GPU: %llu bytes, %llu draws, %llu draw-done, %llu tokens, %llu unknown\n",
             (unsigned long long)g_retraces, (unsigned long long)g_gxStats.bytes, (unsigned long long)g_gxStats.draws,
@@ -62,15 +73,6 @@ static void fire_retrace(Ctx* c) {
         const RenderStats& rs = render_stats();
         std::fprintf(stderr, "[status] renderer: %llu triangles drawn, %llu skipped, %llu frames copied to the TV buffer\n",
             (unsigned long long)rs.triangles, (unsigned long long)rs.trianglesSkipped, (unsigned long long)rs.xfbCopies);
-        // G2_SAVE_FRAMES=1: save the picture last sent to the TV as frame_NNNNN.bmp
-        static bool save = std::getenv("G2_SAVE_FRAMES") != nullptr;
-        if (save && rs.lastXfb && rs.lastXfbWidth && rs.lastXfbHeight) {
-            std::vector<uint32_t> px(rs.lastXfbWidth * rs.lastXfbHeight);
-            render_xfb_to_rgba(rs.lastXfb, rs.lastXfbWidth, rs.lastXfbHeight, rs.lastXfbStride, px.data());
-            char name[64]; std::snprintf(name, sizeof name, "frame_%05llu.bmp", (unsigned long long)g_retraces);
-            save_bmp(name, px.data(), (int)rs.lastXfbWidth, (int)rs.lastXfbHeight);
-            std::fprintf(stderr, "[status] saved %s\n", name);
-        }
     }
     call_guest(c, SYM___VIRetraceHandler, (uint32_t)slot, ld32(0x800000D4));
 }
