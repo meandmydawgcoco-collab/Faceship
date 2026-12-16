@@ -194,6 +194,9 @@ $env:G2_GX_DUMP_AT=0,30  # with G2_GX_LOG_FRAME: save the screen buffer before t
 $env:G2_INPUT_LIVE="cmd.txt"   # steer a running game: add lines like "90:STICKRIGHT" or "20:A" ("60:-" waits)
 $env:G2_LIVE_SHOT="shot.bmp"   # keep saving the current picture (every 15 frames), frame number in shot.bmp.txt
 $env:G2_WATCH="81231340:4"     # print a memory value whenever it changes
+$env:G2_INPUT_LIVE_STEP="1"    # with G2_INPUT_LIVE: pause whenever the commands run out, save the picture then
+                               #   (shot.bmp.txt also gives Mario's position); extra command lines:
+                               #   "!log" describes every draw of the next picture, "!mv 0 300 0" moves Mario
 build\galaxy2.exe --interp-selftest main.dol   # compare the translated code with the built-in interpreter
 ```
 

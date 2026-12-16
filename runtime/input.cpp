@@ -85,6 +85,11 @@ namespace {
 struct LiveStep { uint64_t frames; std::string names; };
 std::vector<LiveStep> g_liveQueue;
 size_t g_liveRead = 0;          // bytes of the file already read
+float g_move[3] = {0, 0, 0};    // "!mv" offset waiting to be applied
+bool g_movePending = false;
+float g_playerPos[3] = {0, 0, 0};
+bool g_havePlayerPos = false;
+uint64_t g_scriptEnd = 0;
 uint64_t g_liveEnd = 0;         // game frame when the current live step ends
 std::string g_liveNames;
 
@@ -110,6 +115,10 @@ void poll_live_file() {
                 pos = e + 1;
                 unsigned long long n = 0; char names[128] = {};
                 if (line.rfind("!log", 0) == 0) { ::gx_request_log(); continue; }
+                float mx, my, mz;
+                if (std::sscanf(line.c_str(), "!mv %f %f %f", &mx, &my, &mz) == 3) {
+                    g_move[0] += mx; g_move[1] += my; g_move[2] += mz; g_movePending = true; continue;
+                }
                 if (std::sscanf(line.c_str(), "%llu:%127s", &n, names) == 2) g_liveQueue.push_back({n, names});
             }
         }
@@ -158,7 +167,7 @@ void input_game_frame() {
         }
     }
     static const bool step = std::getenv("G2_INPUT_LIVE_STEP") != nullptr;
-    static uint64_t scriptEnd = 0;   // pausing starts once the G2_INPUT_SCRIPT presses are over
+    uint64_t& scriptEnd = g_scriptEnd;   // pausing starts once the G2_INPUT_SCRIPT presses are over
     if (step && !scriptEnd) { scriptEnd = 1; for (const ScriptStep& st2 : g_script) scriptEnd = std::max(scriptEnd, st2.to); }
     static uint64_t askedAt = 0;   // readback requested: wait one picture, then pause
     if (step && g_frame > scriptEnd && g_frame >= g_liveEnd && g_liveQueue.empty()) {
@@ -185,3 +194,16 @@ void input_game_frame() {
 
 const InputState& input_state() { return g_out; }
 uint64_t input_frame_count() { return g_frame; }
+
+bool input_take_move(float d[3]) {
+    if (!g_movePending) return false;
+    for (int i = 0; i < 3; i++) { d[i] = g_move[i]; g_move[i] = 0; }
+    g_movePending = false;
+    return true;
+}
+void input_note_player_pos(float x, float y, float z) { g_playerPos[0] = x; g_playerPos[1] = y; g_playerPos[2] = z; g_havePlayerPos = true; }
+bool input_player_pos(float p[3]) { for (int i = 0; i < 3; i++) p[i] = g_playerPos[i]; return g_havePlayerPos; }
+bool input_live_stepping() {
+    static const bool step = std::getenv("G2_INPUT_LIVE_STEP") != nullptr;
+    return step && g_scriptEnd && g_frame > g_scriptEnd;
+}

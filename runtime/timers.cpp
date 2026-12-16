@@ -49,7 +49,10 @@ void live_shot_now(bool idle) {
     save_bmp(tmp.c_str(), px.data(), (int)rs.readbackW, (int)rs.readbackH);
     std::remove(lp); std::rename(tmp.c_str(), lp);
     if (FILE* f = std::fopen((std::string(lp) + ".txt").c_str(), "w")) {
-        std::fprintf(f, "%llu%s\n", (unsigned long long)input_frame_count(), idle ? " idle" : ""); std::fclose(f);
+        float pp[3];
+        if (input_player_pos(pp)) std::fprintf(f, "%llu%s pos %.0f %.0f %.0f\n", (unsigned long long)input_frame_count(), idle ? " idle" : "", pp[0], pp[1], pp[2]);
+        else std::fprintf(f, "%llu%s\n", (unsigned long long)input_frame_count(), idle ? " idle" : "");
+        std::fclose(f);
     }
 }
 

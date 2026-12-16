@@ -37,6 +37,7 @@ uint32_t g_hold = 0, g_trig = 0, g_release = 0;
 float g_acc[3] = {0, -1, 0};
 
 void stf(uint32_t a, float v) { st32(a, f2u(v)); }
+float ldf(uint32_t a) { uint32_t u = ld32(a); float f; std::memcpy(&f, &u, 4); return f; }
 
 // Call a game function from here without disturbing the registers of the
 // game code that called us.
@@ -46,6 +47,28 @@ void call_game(Ctx* c, uint32_t fn, uint32_t a0, uint32_t a1) {
     c->lr = 0;
     call_indirect(c, fn);
     *c = saved;
+}
+
+// Testing aid for live play (G2_INPUT_LIVE_STEP): note Mario's position for the live picture
+// and apply "!mv dx dy dz" offsets with the game's own MR::getPlayerPos / MR::setPlayerPos.
+void debug_player(Ctx* c) {
+    if (!input_live_stepping()) return;
+    Ctx probe = *c;
+    probe.r[3] = 0; probe.lr = 0;
+    call_indirect(&probe, 0x8004F0F0);              // MR::getPlayerPos() -> const TVec3f*
+    uint32_t p = probe.r[3];
+    if (p < 0x80000000u || p >= 0x81800000u) return;
+    float pos[3] = { ldf(p), ldf(p + 4), ldf(p + 8) };
+    input_note_player_pos(pos[0], pos[1], pos[2]);
+    float d[3];
+    if (!input_take_move(d)) return;
+    Ctx call = *c;
+    call.r[1] -= 0x200;                             // room on the stack for the new position
+    uint32_t v = call.r[1] + 0x100;
+    stf(v, pos[0] + d[0]); stf(v + 4, pos[1] + d[1]); stf(v + 8, pos[2] + d[2]);
+    call.r[3] = v; call.lr = 0;
+    call_indirect(&call, 0x8004F180);               // MR::setPlayerPos(const TVec3f&)
+    std::fprintf(stderr, "[input] moved Mario by %.0f %.0f %.0f to %.0f %.0f %.0f\n", d[0], d[1], d[2], pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]);
 }
 
 // Work out this frame's state (the game reads channel 0 once per game frame).
@@ -125,6 +148,7 @@ HLE(KPADReadEx) {
             call_game(c, SYM_extensionCallback__4WPadFll, 0, 1);   // WPAD_DEV_FREESTYLE = Nunchuk
         }
     }
+    debug_player(c);
     update_frame();
     for (uint32_t i = 0; i < 0xF0; i += 4) st32(buf + i, 0);
     st32(buf + 0x00, g_hold);

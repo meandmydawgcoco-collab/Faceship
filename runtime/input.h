@@ -25,3 +25,10 @@ void input_frame();
 void input_game_frame();
 const InputState& input_state();
 uint64_t input_frame_count();
+// Testing aid: "!mv dx dy dz" lines in the G2_INPUT_LIVE file move Mario (wpad.cpp does it).
+bool input_take_move(float d[3]);
+// wpad.cpp notes Mario's position while live control is on; the live picture reports it.
+void input_note_player_pos(float x, float y, float z);
+bool input_player_pos(float p[3]);
+// true once the G2_INPUT_SCRIPT presses are over and G2_INPUT_LIVE_STEP is on
+bool input_live_stepping();
