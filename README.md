@@ -150,7 +150,7 @@ Press **L3 + R3** (both sticks in) or **F1 / Esc** at any time. The game **pause
 
 | Tab | What's in it |
 |---|---|
-| **Game** | Resume · **Lift Mario up** (unsticks him from walls/floors) · **Save Mario's position / Return to saved position** · Game speed 50–200% · Take a screenshot · Restart · Quit |
+| **Game** | Resume · **Lift Mario up** (unsticks him from walls/floors) · **Save Mario's position / Return to saved position** · Game speed 50–200% · Take a screenshot (full-resolution PNG in `screenshots`) · Restart · Quit |
 | **Display** | Full screen · Stretch to fill · Widescreen 16:9 · V-Sync · Resolution (Automatic, 1×–8×) · Texture pack on/off · Frame-rate counter · Pop-up messages |
 | **Sound** | Volume · Mute · Mute in background · **Always play sound (override)** |
 | **Controls** | Pointer speed · Invert pointer · Stick dead zone · Pause when in background |

@@ -11,3 +11,5 @@ build-*/
 dist/
 faceship.log
 build-config.log
+shots_local/
+screenshots/

@@ -32,6 +32,7 @@
 #include <thread>
 #include <atomic>
 #include <functional>
+#include <memory>
 static std::string g_desc;   // renderer description for the PC menu
 
 namespace fs = std::filesystem;
@@ -975,6 +976,40 @@ uint32_t gpu_read_depth(int x, int y) {
     return v >> 8;
 }
 
+// ---------------------------------------------------------------- full-resolution screenshots
+// gpu_request_hires_shot(path): the next TV picture is read back from the graphics chip at the
+// resolution it was drawn at (e.g. 1920 wide at 3x), stretched to the picture's shape on screen
+// (16:9 or 4:3) and saved as PNG on a helper thread. No menu or read-outs are in it.
+static std::mutex g_shotMx;
+static std::vector<std::string> g_shotPaths;
+void gpu_request_hires_shot(const std::string& path) { std::lock_guard<std::mutex> lk(g_shotMx); g_shotPaths.push_back(path); }
+bool widescreen_enabled();   // nand.cpp (the console setting the game draws for)
+static float gpu_display_aspect() { return widescreen_enabled() ? 16.0f / 9.0f : 4.0f / 3.0f; }
+static void save_hires_shot_if_wanted(int tw, int th) {
+    std::vector<std::string> paths;
+    { std::lock_guard<std::mutex> lk(g_shotMx); if (g_shotPaths.empty()) return; paths.swap(g_shotPaths); }
+    auto px = std::make_shared<std::vector<uint8_t>>((size_t)tw * th * 4);
+    GL(BindFramebuffer)(GL_READ_FRAMEBUFFER, g_copyFbo);   // still has the new picture attached
+    GL(PixelStorei)(GL_PACK_ALIGNMENT, 4);
+    GL(ReadPixels)(0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, px->data());
+    float aspect = gpu_display_aspect();
+    int outH = th, outW = (int)std::lround(th * aspect);
+    std::thread([px, tw, th, outW, outH, paths] {
+        for (size_t i = 3; i < px->size(); i += 4) (*px)[i] = 255;
+        SDL_Surface* src = SDL_CreateSurfaceFrom(tw, th, SDL_PIXELFORMAT_RGBA32, px->data(), tw * 4);
+        SDL_Surface* out = src ? SDL_CreateSurface(outW, outH, SDL_PIXELFORMAT_RGBA32) : nullptr;
+        if (out && SDL_BlitSurfaceScaled(src, nullptr, out, nullptr, SDL_SCALEMODE_LINEAR)) {
+            for (const std::string& p : paths) {
+                std::error_code ec; std::filesystem::create_directories(std::filesystem::path(p).parent_path(), ec);
+                bool ok = SDL_SavePNG(out, p.c_str());
+                std::fprintf(stderr, "[gpu] screenshot %s: %s (%dx%d)\n", ok ? "saved" : "FAILED", p.c_str(), outW, outH);
+            }
+        }
+        if (out) SDL_DestroySurface(out);
+        if (src) SDL_DestroySurface(src);
+    }).detach();
+}
+
 static void quad_pass(GLuint prog, GLint rectLoc, float x0, float y0, float x1, float y1) {
     GL(UseProgram)(prog);
     GL(Uniform4f)(rectLoc, x0, y0, x1, y1);
@@ -1007,6 +1042,7 @@ bool gpu_efb_copy(uint32_t ctrl) {
         GL(FramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_xfb.tex, 0);
         GL(BlitFramebuffer)(x0 * g_scale, y0 * g_scale, (x0 + w) * g_scale, (y0 + hgt) * g_scale, 0, 0, tw, th, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         g_haveFrame = true;
+        save_hires_shot_if_wanted(tw, th);
     } else if (!toXfb && dst && w > 0 && hgt > 0) {
         // EFB -> texture: keep it on the GPU, under the address the game will read it from.
         bool half = (ctrl >> 9) & 1, intensity = (ctrl >> 15) & 1;

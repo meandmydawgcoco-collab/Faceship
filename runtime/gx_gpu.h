@@ -17,6 +17,8 @@ struct GxStateRefs {
     const int (*tevReg)[4]; const int (*tevKonst)[4];
 };
 
+#include <string>
+void gpu_request_hires_shot(const std::string& path);   // save the next TV picture at full resolution (PNG)
 bool gpu_active();                         // true once the GPU renderer is running
 bool gpu_init(const GxStateRefs& refs);    // needs a current OpenGL 3.3 context
 bool gpu_init_headless(const GxStateRefs& refs);   // makes its own hidden window + context (tests, benchmarks)

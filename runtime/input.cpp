@@ -29,6 +29,7 @@ extern uint32_t g_skipBlend[8]; extern int g_skipBlendN;   // gx_gpu.cpp
 #include <cstring>
 #include <string>
 #include <vector>
+void gpu_request_hires_shot(const std::string& path);   // gx_gpu.cpp
 
 namespace {
 InputState g_live, g_out;
@@ -125,6 +126,10 @@ void poll_live_file() {
                     continue;
                 }
                 if (line.rfind("!mv", 0) == 0) { g_liveQueue.push_back({0, line}); continue; }   // applied in turn
+                if (line.rfind("!shot ", 0) == 0) {   // "!shot path.png": full-resolution screenshot of the next picture
+                    gpu_request_hires_shot(line.substr(6));
+                    continue;
+                }
                 if (line.rfind("!menu ", 0) == 0) {   // "!menu open|up|down|left|right|a|b|lb|rb": drive the PC menu
                     std::string k = line.substr(6);
                     static const std::pair<const char*, MenuKey> keys[] = {{"open", MK_TOGGLE}, {"up", MK_UP}, {"down", MK_DOWN}, {"left", MK_LEFT},

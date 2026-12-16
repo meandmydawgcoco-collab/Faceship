@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <vector>
 #include <string>
+void gpu_request_hires_shot(const std::string& path);   // gx_gpu.cpp
 
 using Clock = std::chrono::steady_clock;
 static Clock::time_point g_nextRetrace;
@@ -110,7 +111,14 @@ static void fire_retrace(Ctx* c) {
         static bool want = false; static uint64_t count = 0;
         const RenderStats& rs = render_stats();
         void gpu_request_readback(); bool gpu_active();
-        if (menu_take_screenshot_request()) { want = true; count = rs.readbackCount; gpu_request_readback(); }
+        if (menu_take_screenshot_request()) {
+            if (gpu_active()) {   // graphics chip: full resolution PNG, saved by gx_gpu.cpp
+                std::time_t t = std::time(nullptr); char name[64];
+                std::strftime(name, sizeof name, "galaxy2_%Y%m%d_%H%M%S.png", std::localtime(&t));
+                gpu_request_hires_shot(menu_screenshot_dir() + name);
+                menu_message("Screenshot saved");
+            } else { want = true; count = rs.readbackCount; gpu_request_readback(); }
+        }
         uint32_t xfb = gpu_active() ? rs.readbackXfb : rs.lastXfb, w = gpu_active() ? rs.readbackW : rs.lastXfbWidth,
                  h = gpu_active() ? rs.readbackH : rs.lastXfbHeight, st = gpu_active() ? rs.readbackStride : rs.lastXfbStride;
         if (want && (!gpu_active() || rs.readbackCount != count) && xfb && w && h) {
