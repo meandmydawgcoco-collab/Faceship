@@ -115,9 +115,16 @@ void poll_live_file() {
                 pos = e + 1;
                 unsigned long long n = 0; char names[128] = {};
                 if (line.rfind("!log", 0) == 0) { ::gx_request_log(); continue; }
-                float mx, my, mz;
-                if (std::sscanf(line.c_str(), "!mv %f %f %f", &mx, &my, &mz) == 3) {
-                    g_move[0] += mx; g_move[1] += my; g_move[2] += mz; g_movePending = true; continue;
+                if (line.rfind("!mv", 0) == 0) { g_liveQueue.push_back({0, line}); continue; }   // applied in turn
+                {   // "!peek addr count": print guest memory words (hex and as floats)
+                    unsigned a = 0, cnt = 0;
+                    if (std::sscanf(line.c_str(), "!peek %x %u", &a, &cnt) == 2 && a >= 0x80000000u && a < 0x81800000u) {
+                        for (unsigned i = 0; i < cnt && i < 64; i++) {
+                            uint32_t w = ld32(a + 4 * i); float fv; std::memcpy(&fv, &w, 4);
+                            std::fprintf(stderr, "[peek] %08X +%02X: %08X %g\n", a + 4 * i, 4 * i, w, fv);
+                        }
+                        continue;
+                    }
                 }
                 if (std::sscanf(line.c_str(), "%llu:%127s", &n, names) == 2) g_liveQueue.push_back({n, names});
             }
@@ -181,6 +188,13 @@ void input_game_frame() {
                 while (g_liveQueue.empty()) { SDL_Delay(10); poll_live_file(); }
             }
         }
+    }
+    while (g_frame >= g_liveEnd && !g_liveQueue.empty() && g_liveQueue.front().names.rfind("!mv", 0) == 0) {
+        float mx, my, mz;
+        if (std::sscanf(g_liveQueue.front().names.c_str(), "!mv %f %f %f", &mx, &my, &mz) == 3) {
+            g_move[0] += mx; g_move[1] += my; g_move[2] += mz; g_movePending = true;
+        }
+        g_liveQueue.erase(g_liveQueue.begin());
     }
     if (g_frame >= g_liveEnd && !g_liveQueue.empty()) {
         g_liveEnd = g_frame + g_liveQueue.front().frames;

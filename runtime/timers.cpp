@@ -48,6 +48,20 @@ void live_shot_now(bool idle) {
     std::string tmp = std::string(lp) + ".tmp";
     save_bmp(tmp.c_str(), px.data(), (int)rs.readbackW, (int)rs.readbackH);
     std::remove(lp); std::rename(tmp.c_str(), lp);
+    {   // G2_SHOT_RANGE=a-b[,c-d...]: also keep a numbered copy (rb_FRAME.bmp) of each picture in these game frames
+        static const char* rg = std::getenv("G2_SHOT_RANGE");
+        unsigned long long fr = (unsigned long long)input_frame_count();
+        for (const char* q = rg; q && *q; ) {
+            unsigned long long a = 0, b2 = 0; int used = 0;
+            if (std::sscanf(q, "%llu-%llu%n", &a, &b2, &used) < 2) break;
+            if (fr >= a && fr <= b2) {
+                char name[64]; std::snprintf(name, sizeof name, "rb_%06llu.bmp", fr);
+                save_bmp(name, px.data(), (int)rs.readbackW, (int)rs.readbackH);
+                break;
+            }
+            q += used; if (*q == ',') q++;
+        }
+    }
     if (FILE* f = std::fopen((std::string(lp) + ".txt").c_str(), "w")) {
         float pp[3];
         if (input_player_pos(pp)) std::fprintf(f, "%llu%s pos %.0f %.0f %.0f\n", (unsigned long long)input_frame_count(), idle ? " idle" : "", pp[0], pp[1], pp[2]);
