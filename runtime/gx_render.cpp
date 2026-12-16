@@ -476,7 +476,7 @@ bool tev(const Pixel& px, int out[4]) {
         for (int k = 0; k < 3; k++) reg[cd][k] = res[k];
         reg[ad][3] = res[3];
     }
-    for (int k = 0; k < 4; k++) out[k] = std::clamp(reg[0][k], 0, 255);
+    for (int k = 0; k < 4; k++) out[k] = reg[0][k] & 255;   // the chip keeps only the low 8 bits (Mario's eye holes rely on the wrap)
     return alpha_test(out[3]);
 }
 
@@ -595,10 +595,15 @@ static void log_draw(uint32_t prim, uint32_t count, const Vtx* v) {
         bp[0x40] & 0xFFF, bp[0x41] & 0xFFFF, bp[0xF3] & 0xFFFFFF, v[0].r, v[0].g, v[0].b, v[0].a, z0, z1, bp[0xF5] & 0xFFFFFF, bp[0xF4] & 0xFFFFFF, (bp[0x00] >> 14) & 3, bp[0x20] & 0xFFFFFF, bp[0x21] & 0xFFFFFF);
     for (int i = 0; i < stages; i++) {
         uint32_t tref = (bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0)) & 0xFFF;
-        std::fprintf(stderr, "    stage %d: color %06X alpha %06X  tex map %u%s coord %u, ras %u  ind %06X\n", i,
+        uint32_t ksel = bp[0xF6 + i / 2];
+        uint32_t kc = (i & 1) ? (ksel >> 14) & 31 : (ksel >> 4) & 31, ka = (i & 1) ? (ksel >> 19) & 31 : (ksel >> 9) & 31;
+        std::fprintf(stderr, "    stage %d: color %06X alpha %06X  tex map %u%s coord %u, ras %u  ind %06X  kc %u ka %u\n", i,
             bp[0xC0 + 2 * i] & 0xFFFFFF, bp[0xC1 + 2 * i] & 0xFFFFFF, tref & 7, (tref >> 6) & 1 ? "" : " (off)", (tref >> 3) & 7, (tref >> 7) & 7,
-            bp[0x10 + i] & 0xFFFFFF);
+            bp[0x10 + i] & 0xFFFFFF, kc, ka);
     }
+    std::fprintf(stderr, "    chan ctrl %04X %04X %04X %04X  mat %08X %08X  amb %08X %08X  swap %06X %06X %06X %06X\n",
+        xfReg[0x0E] & 0x7FFF, xfReg[0x0F] & 0x7FFF, xfReg[0x10] & 0x7FFF, xfReg[0x11] & 0x7FFF, xfReg[0x0C], xfReg[0x0D], xfReg[0x0A], xfReg[0x0B],
+        bp[0xF6] & 0xFFFFFF, bp[0xF8] & 0xFFFFFF, bp[0xFA] & 0xFFFFFF, bp[0xFC] & 0xFFFFFF);
     std::fprintf(stderr, "    regs prev %d %d %d %d  c0 %d %d %d %d  c1 %d %d %d %d  c2 %d %d %d %d | konst0 %d %d %d %d | dstalpha %03X pixfmt %u\n",
         tevReg[0][0], tevReg[0][1], tevReg[0][2], tevReg[0][3], tevReg[1][0], tevReg[1][1], tevReg[1][2], tevReg[1][3],
         tevReg[2][0], tevReg[2][1], tevReg[2][2], tevReg[2][3], tevReg[3][0], tevReg[3][1], tevReg[3][2], tevReg[3][3],

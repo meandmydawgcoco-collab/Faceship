@@ -77,6 +77,12 @@ static void fire_retrace(Ctx* c) {
     mmio_poke32(0xCC002030, mmio_peek32(0xCC002030) | 0x80000000u);
     g_retraces++;
     window_present();
+    {   // G2_LOG_AT=N: describe every draw of the picture made at game frame N (like "!log")
+        static const char* la = std::getenv("G2_LOG_AT");
+        static bool done = false;
+        void gx_request_log();
+        if (la && !done && input_frame_count() >= (uint64_t)std::atoll(la)) { done = true; gx_request_log(); }
+    }
     {   // G2_SAVE_FRAMES=N: every N video frames (default 300) save the TV picture as frame_NNNNN.bmp
         static const char* sv = std::getenv("G2_SAVE_FRAMES");
         static const uint64_t every = sv ? (std::atoi(sv) > 1 ? (uint64_t)std::atoi(sv) : 300) : 0;

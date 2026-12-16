@@ -327,7 +327,7 @@ void main() {
         reg[cd].r = res[0]; reg[cd].g = res[1]; reg[cd].b = res[2];
         reg[ad].a = res[3];
     }
-    ivec4 outc = clamp(reg[0], 0, 255);
+    ivec4 outc = reg[0] & 255;   // the chip keeps only the low 8 bits of the last result (Mario's eye holes rely on the wrap)
     int ref0 = int(uAlpha & 255u), ref1 = int((uAlpha >> 8) & 255u);
     bool r0 = acmp((uAlpha >> 16) & 7u, outc.a, ref0), r1 = acmp((uAlpha >> 19) & 7u, outc.a, ref1);
     uint lg = (uAlpha >> 22) & 3u;
