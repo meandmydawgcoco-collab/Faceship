@@ -1,4 +1,4 @@
-LUBBA - build Super Mario Galaxy 2 for PC from your own disc
+FACESHIP - build Super Mario Galaxy 2 for PC from your own disc
 ============================================================
 
 No game files are included. Bring your own game.
@@ -11,10 +11,10 @@ What you need
   - Windows 10 or 11 and an internet connection (for the free build tools).
 
 How to build
-  1. Unzip this whole folder somewhere (for example Documents\Lubba).
-  2. Double-click Lubba.exe.
+  1. Unzip this whole folder somewhere (for example Documents\Faceship).
+  2. Double-click Faceship.exe.
   3. Choose the folder you extracted the disc to.
-  4. Lubba checks your disc, offers to install any missing free tools
+  4. Faceship checks your disc, offers to install any missing free tools
      (Python, CMake, Ninja, llvm-mingw, Git), translates the game and builds it.
      The first build takes 10-30 minutes.
   5. When it says Done, start the game with "Play Galaxy 2.bat" in your
@@ -25,7 +25,7 @@ In the game
     settings, cheats, help for stuck players and debug options.
   - The full controls list is in the menu's Help tab and in GUIDE.md.
 
-Everything Lubba makes from your disc (the translated code, galaxy2.exe)
+Everything Faceship makes from your disc (the translated code, galaxy2.exe)
 stays on your PC. Please do not share those files.
 
 This is a fan project. It is not made, endorsed or supported by Nintendo.

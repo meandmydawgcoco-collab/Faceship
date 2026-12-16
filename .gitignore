@@ -9,5 +9,5 @@ build/
 build-*/
 *.bmp
 dist/
-lubba.log
+faceship.log
 build-config.log

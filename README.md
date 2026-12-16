@@ -1,8 +1,8 @@
-# Lubba
+# Faceship
 
 **Build a native Windows version of *Super Mario Galaxy 2* from your own disc.**
 
-> **Bring your own game.** This repository contains **no game files**: no code, art, sound, text or levels from the game. Lubba turns the disc *you own* into a PC program on *your* PC, and everything it makes from your disc stays there.
+> **Bring your own game.** This repository contains **no game files**: no code, art, sound, text or levels from the game. Faceship turns the disc *you own* into a PC program on *your* PC, and everything it makes from your disc stays there.
 >
 > Unofficial fan project. Not made, endorsed or supported by Nintendo.
 
@@ -28,9 +28,9 @@
 2. **Compile.** That C++ is compiled together with a hand-written "pretend Wii" (`runtime/`), which provides graphics, sound, controls, files and saves, into one ordinary Windows program, `galaxy2.exe`.
 3. **Play.** `galaxy2.exe` runs natively and reads the game's levels, art and music from your extracted disc folder, like the Wii reads them from the disc.
 
-**Lubba** is the one-click part. It checks your disc, gets the free build tools, and runs steps 1 and 2 for you.
+**Faceship** is the one-click part. It checks your disc, gets the free build tools, and runs steps 1 and 2 for you.
 
-Because the translated code is made from your disc, it can never be shared. That's why everyone builds their own copy, and why Lubba exists.
+Because the translated code is made from your disc, it can never be shared. That's why everyone builds their own copy, and why Faceship exists.
 
 ---
 
@@ -59,7 +59,7 @@ This is a **work in progress**. It runs the game, but it is not finished and you
 - **Missing graphics effects:** fog and "indirect textures" (heat-haze / distortion effects) are not done yet. A few known glitches remain in the opening storybook.
 - **Save date:** the save file's date shows 01/01/2000.
 - **Extra memory:** the PC version gives the game 16 MB more memory than a real Wii. With the exact amount, one memory pool ran short, and we don't yet know why.
-- **Only one version is supported:** the USA disc, SB4E01, first release (revision 0). Lubba checks this and tells you if your disc is different.
+- **Only one version is supported:** the USA disc, SB4E01, first release (revision 0). Faceship checks this and tells you if your disc is different.
 
 ---
 
@@ -73,7 +73,7 @@ This is a **work in progress**. It runs the game, but it is not finished and you
 | **Internet** | For the first build only: free tools and the SDL3 library are downloaded. |
 | **Time** | 10–30 minutes for the first build; later rebuilds are much quicker. |
 
-**Free build tools.** Lubba finds these, or offers to install them with **winget** (Windows' own app installer):
+**Free build tools.** Faceship finds these, or offers to install them with **winget** (Windows' own app installer):
 
 | Tool | What it's for | winget id |
 |---|---|---|
@@ -92,27 +92,27 @@ This is a **work in progress**. It runs the game, but it is not finished and you
 2. Right-click the disc entry at the top → **Extract Entire Disc…** and choose an empty folder, e.g. `D:\SMG2`.
 3. When it finishes, that folder holds `sys\main.dol`, `sys\boot.bin`, and a `files` folder with the game's data.
 
-### 2. Get Lubba
-Download **`Lubba.zip`** from the [Releases](../../releases) page and unzip the *whole* folder somewhere, for example `Documents\Lubba`. Keep `Lubba.exe` in that folder: it builds from the source code next to it.
+### 2. Get Faceship
+Download **`Faceship.zip`** from the [Releases](../../releases) page and unzip the *whole* folder somewhere, for example `Documents\Faceship`. Keep `Faceship.exe` in that folder: it builds from the source code next to it.
 
-### 3. Run Lubba
-Double-click **`Lubba.exe`**. A window opens and walks you through six steps:
+### 3. Run Faceship
+Double-click **`Faceship.exe`**. A window opens and walks you through six steps:
 
 | Step | What happens |
 |---|---|
 | 1. Find your extracted disc | A folder picker opens; choose the folder from step 1 (the one with `sys` in it). |
-| 2. Check the game version | Lubba compares `main.dol`'s SHA-1 fingerprint with the USA revision 0 (`7d798108…`). A different version is refused with a clear message. |
+| 2. Check the game version | Faceship compares `main.dol`'s SHA-1 fingerprint with the USA revision 0 (`7d798108…`). A different version is refused with a clear message. |
 | 3. Check the build tools | Lists each tool as *found* or *missing*. For missing ones it asks **"Install the missing tools now? [Y/n]"**. Answering Y lets winget install them; winget shows each tool's licence, and Y accepts it. |
 | 4. Translate | `tools/recomp.py` writes about 128 C++ files into `generated\SB4E01` (about a minute). |
 | 5. Compile | CMake and Ninja compile about 425 files. **This is the long part.** The first time it also downloads SDL3. |
 | 6. Install | Copies `galaxy2.exe` into your disc's `sys` folder and writes **`Play Galaxy 2.bat`** next to it. |
 
-At the end Lubba offers to start the game. Everything it printed is also saved in `lubba.log` next to `Lubba.exe`.
+At the end Faceship offers to start the game. Everything it printed is also saved in `faceship.log` next to `Faceship.exe`.
 
-**Command-line options** (optional): `Lubba.exe "D:\SMG2"` skips the folder picker. `--yes` answers yes to every question. `--no-start` doesn't start the game at the end.
+**Command-line options** (optional): `Faceship.exe "D:\SMG2"` skips the folder picker. `--yes` answers yes to every question. `--no-start` doesn't start the game at the end.
 
 ### 4. Rebuilding after an update
-Download the new `Lubba.zip`, unzip it over the old folder (or to a new one), and run `Lubba.exe` again. If you reuse the same folder, only what changed is recompiled.
+Download the new `Faceship.zip`, unzip it over the old folder (or to a new one), and run `Faceship.exe` again. If you reuse the same folder, only what changed is recompiled.
 
 ---
 
@@ -197,10 +197,10 @@ The full list is in [GUIDE.md](GUIDE.md).
 
 | Problem | What to do |
 |---|---|
-| Lubba: *"There is no sys\main.dol"* | Choose the folder Dolphin extracted to (the one containing `sys` and `files`), not the `.iso`/`.wbfs` file. |
-| Lubba: *"not the USA SB4E01 revision 0"* | Only that version is supported. PAL (SB4P01) and Japanese (SB4J01) discs are different programs. |
-| Lubba: a tool *"still cannot be found"* after installing | Close Lubba and open it again (Windows sometimes needs a moment), or install it by hand (GUIDE.md section 3). |
-| Lubba: *"Setting up the build failed"* | The first build downloads SDL3 from GitHub: check your internet connection, then run Lubba again. |
+| Faceship: *"There is no sys\main.dol"* | Choose the folder Dolphin extracted to (the one containing `sys` and `files`), not the `.iso`/`.wbfs` file. |
+| Faceship: *"not the USA SB4E01 revision 0"* | Only that version is supported. PAL (SB4P01) and Japanese (SB4J01) discs are different programs. |
+| Faceship: a tool *"still cannot be found"* after installing | Close Faceship and open it again (Windows sometimes needs a moment), or install it by hand (GUIDE.md section 3). |
+| Faceship: *"Setting up the build failed"* | The first build downloads SDL3 from GitHub: check your internet connection, then run Faceship again. |
 | `galaxy2.exe` opens and closes at once | Keep it in the `sys` folder next to `main.dol`, or start it as `galaxy2.exe "D:\SMG2\sys\main.dol"`. |
 | No sound | Start with `Play Galaxy 2.bat` (or `galaxy2.exe --audio`). `galaxy2.log` names the speakers used ("[audio] speakers: …") and confirms "5 seconds of sound sent". Check Windows' volume mixer. |
 | Stutters / slow | PC menu → Display → Resolution: pick 2× or 3×. Turn on the frame-rate counter to see the effect. |
@@ -221,14 +221,14 @@ Made from your disc, so **never upload, share or zip** these:
 - saved screenshots of the game;
 - your save files.
 
-This repository and `Lubba.zip` contain only this project's own source code, documents and the Lubba program. The release script refuses to build the zip if anything that looks like game data gets in.
+This repository and `Faceship.zip` contain only this project's own source code, documents and the Faceship program. The release script refuses to build the zip if anything that looks like game data gets in.
 
 ---
 
 ## More reading
 
 - **[GUIDE.md](GUIDE.md)**: beginner's guide: setup by hand, every switch, developer tools.
-- **[for-nerds.md](for-nerds.md)**: the long technical deep dive: how the translator, the pretend Wii, the renderer, the sound mixer, the menu and Lubba work, and why.
+- **[for-nerds.md](for-nerds.md)**: the long technical deep dive: how the translator, the pretend Wii, the renderer, the sound mixer, the menu and Faceship work, and why.
 - **[ROADMAP.md](ROADMAP.md)**: what's done and what's next.
 
 ---

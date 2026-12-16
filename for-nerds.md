@@ -1,4 +1,4 @@
-# For nerds: how Lubba and the Galaxy 2 recompilation actually work
+# For nerds: how Faceship and the Galaxy 2 recompilation actually work
 
 This is the long version. [README.md](README.md) tells you how to use it. This file explains what happens inside, why it was built this way, what is approximate, and where the bodies are buried. It assumes you know roughly what a CPU register, a compiler and a shader are, and nothing about the Wii.
 
@@ -23,7 +23,7 @@ This is the long version. [README.md](README.md) tells you how to use it. This f
 15. [Sound: replacing the DSP](#15-sound-replacing-the-dsp)
 16. [Controls: faking a Wii Remote at the KPAD level](#16-controls-faking-a-wii-remote-at-the-kpad-level)
 17. [The PC menu, overlay and cheats](#17-the-pc-menu-overlay-and-cheats)
-18. [Lubba, the builder](#18-lubba-the-builder)
+18. [Faceship, the builder](#18-faceship-the-builder)
 19. [Keeping game content out of the repo](#19-keeping-game-content-out-of-the-repo)
 20. [Testing and debugging tools](#20-testing-and-debugging-tools)
 21. [Known inaccuracies and open problems](#21-known-inaccuracies-and-open-problems)
@@ -67,14 +67,14 @@ We use the decompilation project only for its **symbol map** (where each functio
 | Instructions translated | 1,565,995 (0 unknown opcodes) |
 | Generated C++ | 128 source files (400 functions each) + tables, ~85 MB |
 | Hand-replaced functions (HLE) | 32 (`config/SB4E01/hle.txt`) |
-| Runtime | ~9,300 lines of C++ in `runtime/` (+ translator ~600 lines of Python, Lubba ~300 lines) |
+| Runtime | ~9,300 lines of C++ in `runtime/` (+ translator ~600 lines of Python, Faceship ~300 lines) |
 | Build | ~425 compile steps, ~280 MB build folder, 10–30 min first time |
 | Output | one ~68 MB `galaxy2.exe` (static C++ runtime, SDL3 linked in) |
 | Disc files mapped | 3,940 |
 
 ## 3. The translator (`tools/recomp.py`)
 
-Plain Python, standard library only (that is deliberate, so Lubba only needs `python.exe`).
+Plain Python, standard library only (that is deliberate, so Faceship only needs `python.exe`).
 
 ### 3.1 Loading
 - **DOL parsing.** A DOL is the GameCube/Wii executable format: a 0x100-byte header with 7 text + 11 data section offsets/addresses/sizes, the BSS range and the entry point. No relocations: everything is loaded at fixed addresses (code here lives at 0x80004000–0x80643D20).
@@ -418,11 +418,11 @@ Calling game functions rather than poking memory means the game's own bookkeepin
 - **Refused:** codes that write into the code range 0x80004000–0x80643D20, or use `C2` (insert assembly). The instructions they'd patch no longer exist as PowerPC: they are compiled x86. Such codes are listed greyed out with the reason.
 - **Supporting them later:** it's possible in principle, by routing patched functions to the interpreter, but it isn't done.
 
-## 18. Lubba, the builder
+## 18. Faceship, the builder
 
-`lubba/lubba.cpp`, about 300 lines, Win32 only. Built with `clang++ -O2 -static … -lole32 -lshell32 -lbcrypt -luuid -ladvapi32`, so `Lubba.exe` has no DLL dependencies beyond Windows.
+`faceship/faceship.cpp`, about 300 lines, Win32 only. Built with `clang++ -O2 -static … -lole32 -lshell32 -lbcrypt -luuid -ladvapi32`, so `Faceship.exe` has no DLL dependencies beyond Windows.
 
-1. **Self-check.** Refuses to run unless `tools/recomp.py` and `CMakeLists.txt` sit next to it. Lubba is a driver for the source tree it ships with, not a self-contained compiler.
+1. **Self-check.** Refuses to run unless `tools/recomp.py` and `CMakeLists.txt` sit next to it. Faceship is a driver for the source tree it ships with, not a self-contained compiler.
 2. **Folder picker.** `IFileOpenDialog` with `FOS_PICKFOLDERS`, the modern Explorer picker, or a path on the command line. It finds `main.dol` under several layouts: `sys/`, the root, `DATA/sys/` (some extractors), or one folder down.
 3. **Verification.** Reads the game ID from `boot.bin` and hashes `main.dol` with BCrypt SHA-1. The ID gives a friendly message for PAL/JP discs; the hash is authoritative.
 4. **Tools.**
@@ -441,18 +441,18 @@ Calling game functions rather than poking memory means the game's own bookkeepin
    CMake's FetchContent clones **SDL3** from GitHub during this step, which is why Git and the internet are needed.
 7. **Build:** `ninja -C build galaxy2`. The generated files are compiled at `-O1`, because they're huge and simple and `-O2` costs a lot more time for little gain. The runtime is compiled at `-O2`.
 8. **Install:** copies `galaxy2.exe` next to `main.dol` and writes `Play Galaxy 2.bat` (`galaxy2.exe --audio 2> galaxy2.log`).
-9. **Log:** everything is mirrored to `lubba.log`. Errors stop with a plain-English "Problem:" line.
+9. **Log:** everything is mirrored to `faceship.log`. Errors stop with a plain-English "Problem:" line.
 
 **Options:** `--yes` (answer yes to everything, for unattended runs), `--no-start`.
 
 **Why not ship a pre-built `galaxy2.exe`?** Because it would contain the translated game, which is the game's code in another form. Building locally from the user's own disc is the only clean way.
 
-**Why not make Lubba compile everything itself (no CMake/clang)?** Shipping a C++ compiler inside Lubba would mean a ~300 MB download and licence bookkeeping. Using winget keeps the download at 1.8 MB, and the tools stay updatable.
+**Why not make Faceship compile everything itself (no CMake/clang)?** Shipping a C++ compiler inside Faceship would mean a ~300 MB download and licence bookkeeping. Using winget keeps the download at 1.8 MB, and the tools stay updatable.
 
 ## 19. Keeping game content out of the repo
 
 - `.gitignore` excludes `generated/`, `build/`, `dist/`, logs, textures, dumps, screenshots and cheats.
-- `tools/make_lubba_zip.py` builds the release zip **only from `git ls-files`**, plus `Lubba.exe`. It refuses to build if any tracked file has a game-data extension (`.dol .bin .iso .wbfs .rvz .arc .szs .brstm .bcsv .bmd .bdl .tpl .bti .bmp .png .wav .sav`) or lives under a build-output folder.
+- `tools/make_faceship_zip.py` builds the release zip **only from `git ls-files`**, plus `Faceship.exe`. It refuses to build if any tracked file has a game-data extension (`.dol .bin .iso .wbfs .rvz .arc .szs .brstm .bcsv .bmd .bdl .tpl .bti .bmp .png .wav .sav`) or lives under a build-output folder.
 - **Self-test images.** `--gx-selftest` writes reference BMPs (`gx_selftest*.bmp`) that are synthetic test patterns generated by our own code. They contain no game data, but are now also kept out of the zip by the extension rule.
 - **Symbol map.** The map in `config/` is Garigari's CC0 data: names and addresses, no code.
 - **History scrub.** Before the first push, the history was rewritten to remove a build log that contained a local user path.
@@ -518,9 +518,9 @@ Measured on a ROG Xbox Ally X (Ryzen Z2 Extreme, Radeon 890M iGPU):
 | `tools/recomp.py` | PowerPC → C++ translator |
 | `tools/symbolize.py` | Turns addresses in logs into function names |
 | `tools/dev_run.py` | Developer run helper |
-| `tools/make_lubba_zip.py` | Builds `Lubba.exe` and the release zip, with the game-data guard |
+| `tools/make_faceship_zip.py` | Builds `Faceship.exe` and the release zip, with the game-data guard |
 | `tools/mingw-cross.cmake` | Cross-compiling from Linux with mingw |
-| `lubba/lubba.cpp` | The one-click builder |
+| `faceship/faceship.cpp` | The one-click builder |
 | `config/SB4E01/symbols.txt`, `splits.txt` | Garigari's symbol map (CC0) |
 | `config/SB4E01/hle.txt` | Which functions are replaced |
 | `config/SB4E01/runtime_symbols.txt`, `trace.txt` | Names the runtime needs, trace list |
@@ -556,7 +556,7 @@ Dolphin has a decade of GPU-side optimisation: vertex shaders, a shader cache, E
 The translator is generic PowerPC → C++ plus a symbol map. The runtime is generic-ish Wii (GX, IOS, DSP), but the HLE list, memory quirks and DSP voice handling are tuned for this game. Another game would need its own map and a lot of testing.
 
 **Does it support PAL / Japanese discs?**
-No. Different binaries mean different addresses everywhere. Lubba refuses them.
+No. Different binaries mean different addresses everywhere. Faceship refuses them.
 
 **Mods?**
 - **Data mods** (replaced files in `files/`) should work, since files are read from your folder.
@@ -566,5 +566,5 @@ No. Different binaries mean different addresses everywhere. Lubba refuses them.
 **Is it legal?**
 This repo contains only original code and a CC0 symbol map. You need your own disc. The output of the build is derived from that disc, which is why it is never distributed. This isn't legal advice.
 
-**Why "Lubba"?**
-It's a nod to the series' Starship captain. The project is unofficial and unaffiliated.
+**Why "Faceship"?**
+A nod to the series' hub ship. The project is unofficial and unaffiliated.

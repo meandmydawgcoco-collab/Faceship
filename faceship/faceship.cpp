@@ -1,14 +1,14 @@
-// lubba.cpp - Lubba, the one-click "bring your own game" builder.
+// faceship.cpp - Faceship, the one-click "bring your own game" builder.
 //
-// Lubba ships with NO game files. You point it at the disc you extracted from your
-// own copy of Super Mario Galaxy 2 (USA, SB4E01) with Dolphin; Lubba checks it,
+// Faceship ships with NO game files. You point it at the disc you extracted from your
+// own copy of Super Mario Galaxy 2 (USA, SB4E01) with Dolphin; Faceship checks it,
 // makes sure the free build tools are installed, translates the game's program
 // (tools/recomp.py), compiles the PC version, and puts galaxy2.exe next to your
 // disc files. Nothing it makes from your disc ever leaves your PC.
 //
-// Build Lubba itself:  clang++ -O2 -static lubba/lubba.cpp -o Lubba.exe -lole32 -lshell32 -lbcrypt -luuid
-// Usage:  Lubba.exe                 (asks for the folder)
-//         Lubba.exe "D:\SMG2"       (folder given; --yes answers yes to every question, --no-start skips starting the game)
+// Build Faceship itself:  clang++ -O2 -static faceship/faceship.cpp -o Faceship.exe -lole32 -lshell32 -lbcrypt -luuid
+// Usage:  Faceship.exe                 (asks for the folder)
+//         Faceship.exe "D:\SMG2"       (folder given; --yes answers yes to every question, --no-start skips starting the game)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -41,7 +41,7 @@ static void fail(const char* fmt, ...) {
     char buf[2048];
     va_list ap; va_start(ap, fmt); std::vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
     color(12); say("\nProblem: %s\n", buf); color(7);
-    say("\nA full record of this run is in lubba.log next to Lubba.exe.\nPress Enter to close.");
+    say("\nA full record of this run is in faceship.log next to Faceship.exe.\nPress Enter to close.");
     std::getchar();
     std::exit(1);
 }
@@ -102,7 +102,7 @@ static fs::path pick_folder() {
     IFileOpenDialog* dlg = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
         DWORD opts = 0; dlg->GetOptions(&opts); dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-        dlg->SetTitle(L"Lubba: choose the folder you extracted your Super Mario Galaxy 2 disc to");
+        dlg->SetTitle(L"Faceship: choose the folder you extracted your Super Mario Galaxy 2 disc to");
         if (SUCCEEDED(dlg->Show(GetConsoleWindow()))) {
             IShellItem* item = nullptr;
             if (SUCCEEDED(dlg->GetResult(&item))) {
@@ -168,23 +168,27 @@ struct Tool { const wchar_t* exe; const char* name; const char* winget; fs::path
 
 int main(int argc, char** argv) {
     SetConsoleOutputCP(CP_UTF8);
-    SetConsoleTitleW(L"Lubba - build Super Mario Galaxy 2 for PC from your own disc");
+    SetConsoleTitleW(L"Faceship - build Super Mario Galaxy 2 for PC from your own disc");
     wchar_t me[MAX_PATH]; GetModuleFileNameW(nullptr, me, MAX_PATH);
-    fs::path home = fs::path(me).parent_path();          // the unzipped Lubba folder (the source code)
-    g_log = _wfopen((home / "lubba.log").wstring().c_str(), L"w");
+    fs::path home = fs::path(me).parent_path();          // the unzipped Faceship folder (the source code)
+    g_log = _wfopen((home / "faceship.log").wstring().c_str(), L"w");
     fs::path pickedArg;
     for (int i = 1; i < argc; i++) { std::string a = argv[i]; if (a == "--yes") g_yes = true; else if (a == "--no-start") g_noStart = true; else pickedArg = fs::path(W(a)); }
 
     color(11);
-    say("  _          _     _\n | |   _   _| |__ | |__   __ _\n | |  | | | | '_ \\| '_ \\ / _` |\n | |__| |_| | |_) | |_) | (_| |\n |_____\\__,_|_.__/|_.__/ \\__,_|\n");
+    say("  ___                 _    _\n"
+        " | __|_ _ __ ___ _____| |_ (_)_ __\n"
+        " | _/ _` / _/ -_|_-<_-< ' \\| | '_ \\\n"
+        " |_|\\__,_\\__\\___/__/__/_||_|_| .__/\n"
+        "                             |_|\n");
     color(7);
-    say("\nLubba builds the PC version of Super Mario Galaxy 2 from YOUR OWN disc.\n"
-        "No game files come with Lubba: bring your own game.\n\n"
+    say("\nFaceship builds the PC version of Super Mario Galaxy 2 from YOUR OWN disc.\n"
+        "No game files come with Faceship: bring your own game.\n\n"
         "You need: the USA disc (SB4E01) extracted with Dolphin\n"
         "(right-click the game > Properties > Filesystem > right-click the disc > Extract Entire Disc).\n");
 
     if (!fs::exists(home / "tools" / "recomp.py") || !fs::exists(home / "CMakeLists.txt"))
-        fail("Lubba.exe must stay in the folder it was unzipped with (next to tools, runtime and CMakeLists.txt).");
+        fail("Faceship.exe must stay in the folder it was unzipped with (next to tools, runtime and CMakeLists.txt).");
     const int total = 6;
 
     // 1. the disc
@@ -206,8 +210,8 @@ int main(int argc, char** argv) {
         std::string sha = sha1_file(dol);
         say("Game ID %s, main.dol %llu bytes, SHA-1 %s\n", id.empty() ? "(boot.bin not found)" : id.c_str(), (unsigned long long)size, sha.c_str());
         if (sha != kDolSha1) {
-            if (!id.empty() && id != "SB4E01") fail("This is %s. Lubba only supports the USA version, SB4E01.", id.c_str());
-            fail("This main.dol is not the USA SB4E01 revision 0 that Lubba supports (different contents). "
+            if (!id.empty() && id != "SB4E01") fail("This is %s. Faceship only supports the USA version, SB4E01.", id.c_str());
+            fail("This main.dol is not the USA SB4E01 revision 0 that Faceship supports (different contents). "
                  "Extract the disc again with Dolphin, or check you have the USA version.");
         }
         say("Correct: Super Mario Galaxy 2, USA, revision 0.\n");
@@ -230,7 +234,7 @@ int main(int argc, char** argv) {
         else say("  found:   %-28s %s\n", t.name, U(t.path.wstring()).c_str());
     }
     if (!missing.empty()) {
-        say("\nLubba can install the missing tools with winget (Windows' own app installer).\n"
+        say("\nFaceship can install the missing tools with winget (Windows' own app installer).\n"
             "They are free; winget shows each one's licence, and answering Y accepts them.\n");
         if (!ask("Install the missing tools now?")) fail("The build tools are needed. See GUIDE.md section 3 to install them by hand.");
         for (Tool* t : missing)
@@ -238,7 +242,7 @@ int main(int argc, char** argv) {
         refresh_path();
         for (Tool* t : missing) {
             t->path = find_tool(t->exe);
-            if (t->path.empty()) fail("%s still cannot be found. Close Lubba, open it again (Windows may need a moment), or install it by hand (GUIDE.md section 3).", t->name);
+            if (t->path.empty()) fail("%s still cannot be found. Close Faceship, open it again (Windows may need a moment), or install it by hand (GUIDE.md section 3).", t->name);
             say("  found:   %-28s %s\n", t->name, U(t->path.wstring()).c_str());
         }
     }
@@ -265,7 +269,7 @@ int main(int argc, char** argv) {
     if (ec) fail("Could not copy galaxy2.exe to %s (%s). Is the game still running?", U(sys.wstring()).c_str(), ec.message().c_str());
     {
         std::ofstream bat(sys / "Play Galaxy 2.bat");
-        bat << "@echo off\r\nrem Made by Lubba. Starts the PC version with sound on; messages go to galaxy2.log.\r\n"
+        bat << "@echo off\r\nrem Made by Faceship. Starts the PC version with sound on; messages go to galaxy2.log.\r\n"
                "cd /d \"%~dp0\"\r\ngalaxy2.exe --audio 2> galaxy2.log\r\n";
     }
     color(10);
