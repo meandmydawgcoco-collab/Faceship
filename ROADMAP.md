@@ -30,18 +30,20 @@ The game now boots through the whole Wii OS, starts its own engine, and runs its
 - ✅ **Lighting**: per-vertex, 8 lights, ambient/material from register or vertex, diffuse and spot/distance attenuation.
 - All checked by `galaxy2 --gx-selftest` (14 checks).
 - ✅ **Live window** (SDL3, `runtime/window.cpp`): 16:9 (or 4:3), resizable, F11 for fullscreen.
-- Next, in order: texture copies from the screen (used for effects); fog; then move the drawing to the GPU (Vulkan / Direct3D 12) for full speed, plus 16:9.
+- ✅ **Graphics-chip renderer** (`runtime/gx_gpu.cpp`, OpenGL 3.3): the TEV as a shader (incl. compare mode, constant alpha), upscaling (G2_SCALE, auto 2x-5x), Dolphin-named texture packs and dumping, screen-to-texture copies kept on the GPU in the format the game asked for, batching (~23,000 game draws -> ~130 OpenGL draws per frame), drawing on its own thread, pictures shown from another. 60 fps on menus and the opening story in a window on the dev PC.
+- ✅ Post texture matrices ("dual texture transform").
+- **Known graphics bugs (from screenshots, 15 Dec 2026):** the storybook "brush reveal" in the opening story doesn't show its pictures (pink stripes / smears, previous page's text stays); the title screen's background is near black; the A-button prompt is sometimes a grey ball; odd stacks of digit sprites on file select. Not yet done: fog, indirect textures (distortion effects), z-textures.
 - **16:9 widescreen:** widen the projection matrix, and anchor the HUD to the screen edges instead of stretching it.
 - Higher internal resolution and 60 fps vsync on the Ally X's 1080p / 120 Hz screen.
 - ✅ Title screen, file select and the opening level run in a window (CPU drawing, spread over all cores). Speed on the dev PC: ~45-60 frames/s on menus, ~30 in the opening level.
 - ✅ Display lists the game records into memory (CPU FIFO "not linked" mode) are stored, not drawn.
 
-## Milestone 5: Audio
-- DSP audio (AX) mixed on the CPU and sent to SDL3 audio.
+## ⏭ Milestone 5: Audio (now the blocker)
+- The opening story starts a streamed song (JASAramStream) and times its pages to it. The audio thread is parked (`run__14JASAudioThreadFv` in hle.cpp), so the song never advances and the story stops on "The Star Festival had just begun". Next step: run the audio thread with DSP/AI interrupts and channel positions that advance (silent at first), then real mixing to SDL3 audio.
 
-## ✅ Milestone 5½: From power-on to the first level (done, 15 Dec 2026)
+## ⏭ Milestone 5½: From power-on to the first level (blocked by audio)
 - Code the game loads at run time (the HOME-menu module) runs through a built-in PowerPC interpreter (`runtime/interp.cpp`), checked against the translated code on 10,385 functions.
-- Title → file select → new save (Mii/character icon, confirm) → opening level, with Mario reacting to the jump button.
+- Title → file select → new save (Mii/character icon, confirm) → the opening storybook. (Earlier notes said "opening level": screenshots showed it is the storybook intro, which then stalls waiting for its music; see Milestone 5.)
 - Saves: `/dev/es` tells the game its save folder; `/tmp` exists like on a Wii.
 - **MEM2 gets 16 MB more than a real Wii** (`G2_MEM2_EXTRA_MB`). With the exact amount, one memory pool ran 1.4 MB short when the world-map data loaded. Why it needs more here than on a console is not understood yet; worth checking against Dolphin one day.
 - Threads now start with interrupts on, and the video frame waits for the main thread (frame pacing), so loading threads always get CPU time.

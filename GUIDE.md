@@ -143,11 +143,22 @@ Keyboard: arrows = move, Space = jump, Shift = spin, X = B, Z, C, Enter = +, Bac
 build\galaxy2.exe --gx-selftest
 ```
 
-**Save pictures from the game:** set this before running, and the frame being sent to the TV is saved as `frame_00300.bmp`, `frame_00600.bmp`, ... about every 5 seconds, in the folder you ran it from. The renderer is still basic (no textures yet), so expect flat-coloured shapes.
+**Save pictures from the game:** set this before running, and the frame being sent to the TV is saved as `frame_00300.bmp`, `frame_00600.bmp`, ... in the folder you ran it from. `=1` saves about every 5 seconds; a bigger number is "every that many video frames" (60 = once a second).
 
 ```
-$env:G2_SAVE_FRAMES=1
+$env:G2_SAVE_FRAMES=60
 ```
+
+**Graphics settings.** The game is drawn on the graphics chip (OpenGL) at a multiple of the Wii's resolution, chosen from your screen (1080p: 2x, 1440p: 3x, 4K: 5x). Drawing runs on its own CPU core, like Dolphin's "dual core".
+
+```
+$env:G2_SCALE=5               # force the resolution multiple (1-8); 5 = about 4K
+$env:G2_RENDERER="software"   # the old CPU renderer instead (slow; for comparing)
+$env:G2_VSYNC=1               # wait for the screen's refresh when showing pictures
+$env:G2_GX_THREAD=0           # draw on the game's own thread (for debugging)
+```
+
+**Texture packs** use Dolphin's file names (`tex1_WxH_<hash>_<fmt>.png`). Put the PNG files (sub-folders are fine) in a `textures` folder next to `galaxy2.exe`, or point at another folder with `$env:G2_TEXTURE_DIR="D:\packs\SB4E01"`. `$env:G2_DUMP_TEXTURES=1` saves the game's own textures to `textures_dump\SB4E01` with the same names, so you can make or check a pack. Only use packs you trust and are allowed to use.
 
 **Extra messages for troubleshooting** (type before the run command, in the same Terminal window):
 
@@ -169,6 +180,8 @@ $env:G2_DUMP_THREADS=1   # every 5 s, show what each game thread is waiting for
 $env:G2_RENDER_THREADS=4 # how many CPU cores draw the picture (default: all but one)
 $env:G2_TRACE_ONCE=1     # functions listed in config/SB4E01/trace.txt: print the first time each runs
 $env:G2_TRACE_FAILS=1    # ... or print only calls that return 0
+$env:G2_GX_LOG_FRAME=2625 # describe every draw and screen copy of TV picture number 2625
+$env:G2_GPU_STATS=1      # graphics-chip renderer timings every 300 pictures
 build\galaxy2.exe --interp-selftest main.dol   # compare the translated code with the built-in interpreter
 ```
 
