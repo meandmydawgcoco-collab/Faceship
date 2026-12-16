@@ -6,6 +6,8 @@ struct RenderStats {
     uint64_t vertices = 0, triangles = 0, trianglesSkipped = 0, linesAndPointsSkipped = 0;
     uint64_t xfbCopies = 0, textureCopies = 0;
     uint32_t lastXfb = 0, lastXfbWidth = 0, lastXfbHeight = 0, lastXfbStride = 0;
+    uint32_t readbackXfb = 0, readbackW = 0, readbackH = 0, readbackStride = 0;   // last TV picture actually written to memory (GPU renderer)
+    uint64_t readbackCount = 0;
 };
 const RenderStats& render_stats();
 const uint32_t* render_efb();      // 640x528, 0xRRGGBBAA

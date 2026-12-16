@@ -6,6 +6,7 @@
 #include "func_table.h"
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <cstdlib>
 #include <chrono>
 #include <algorithm>
@@ -156,6 +157,13 @@ void trace_enter(uint32_t addr, const char* name, Ctx* c) {
         uint32_t a = c->r[4];
         float v[3]; for (int i = 0; i < 3; i++) { uint32_t u = ld32(a + 4 * i); std::memcpy(&v[i], &u, 4); }
         std::fprintf(stderr, " [r4] %g %g %g", v[0], v[1], v[2]);
+    }
+    {   // G2_TRACE_PEEK=6B0,1AC: also print the 32-bit values at r3 + each offset (fields of the object)
+        static std::vector<uint32_t> peek; static bool init = false;
+        if (!init) { init = true; if (const char* p = std::getenv("G2_TRACE_PEEK")) { std::string s = p; size_t q = 0;
+            while (q < s.size()) { size_t e = s.find(',', q); if (e == std::string::npos) e = s.size(); peek.push_back((uint32_t)std::strtoul(s.substr(q, e - q).c_str(), nullptr, 16)); q = e + 1; } } }
+        if (c->r[3] >= 0x80000000u && c->r[3] < 0x817F0000u)
+            for (uint32_t o : peek) std::fprintf(stderr, " [r3+%X]=%X", o, ld32(c->r[3] + o));
     }
     std::fprintf(stderr, "\n");
     g_traceDepth++;

@@ -60,11 +60,15 @@ static void fire_retrace(Ctx* c) {
         const RenderStats& rs = render_stats();
         void gpu_request_readback();
         if (lp && g_retraces % 15 == 14) gpu_request_readback();   // the next TV picture comes back from the graphics chip
-        if (lp && g_retraces % 15 == 0 && rs.lastXfb && rs.lastXfbWidth && rs.lastXfbHeight) {
-            std::vector<uint32_t> px(rs.lastXfbWidth * rs.lastXfbHeight);
-            render_xfb_to_rgba(rs.lastXfb, rs.lastXfbWidth, rs.lastXfbHeight, rs.lastXfbStride, px.data());
+        // Save the picture that was brought back (the game alternates between two TV buffers,
+        // and only the one read back holds a current picture).
+        static uint64_t savedCount = 0;
+        if (lp && rs.readbackCount != savedCount && rs.readbackXfb && rs.readbackW && rs.readbackH) {
+            savedCount = rs.readbackCount;
+            std::vector<uint32_t> px(rs.readbackW * rs.readbackH);
+            render_xfb_to_rgba(rs.readbackXfb, rs.readbackW, rs.readbackH, rs.readbackStride, px.data());
             std::string tmp = std::string(lp) + ".tmp";
-            save_bmp(tmp.c_str(), px.data(), (int)rs.lastXfbWidth, (int)rs.lastXfbHeight);
+            save_bmp(tmp.c_str(), px.data(), (int)rs.readbackW, (int)rs.readbackH);
             std::remove(lp); std::rename(tmp.c_str(), lp);
             if (FILE* f = std::fopen((std::string(lp) + ".txt").c_str(), "w")) { std::fprintf(f, "%llu\n", (unsigned long long)input_frame_count()); std::fclose(f); }
         }

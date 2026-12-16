@@ -621,6 +621,8 @@ void efb_copy(uint32_t ctrl) {
                 for (int y = 0; y < rh; y++) std::memcpy(&efbColor[(y0 + y) * EFB_W + x0], &tmp[(size_t)y * rw], (size_t)rw * 4);
             }
             efb_copy_software(ctrl & ~(1u << 11));   // the YUV conversion, without the clear
+            stats.readbackXfb = stats.lastXfb; stats.readbackW = stats.lastXfbWidth; stats.readbackH = stats.lastXfbHeight;
+            stats.readbackStride = stats.lastXfbStride; stats.readbackCount++;
         } else if (toXfb && dst) {
             float yscale = (bp[0x4E] & 0x1FF) ? 256.0f / (float)(bp[0x4E] & 0x1FF) : 1.0f;
             stats.xfbCopies++;
