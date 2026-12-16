@@ -146,7 +146,13 @@ HLE(KPADReadEx) {
     st8(buf + 0x5D, 0);                              // no error
     st8(buf + 0x5E, in.ptrValid ? 2 : 0);            // both sensor bar lights seen
     st8(buf + 0x5F, 5);                              // Nunchuk + acceleration + pointer
-    stf(buf + 0x60, in.stickX); stf(buf + 0x64, in.stickY);
+    {   // A Nunchuk stick can't leave its round gate: keep the value inside the unit circle.
+        // (A gamepad or the arrow keys give about (1, 1) on diagonals; the game ignores
+        // values that long, so Mario stood still when steered diagonally.)
+        float sx = in.stickX, sy = in.stickY, len = std::hypot(sx, sy);
+        if (len > 1.0f) { sx /= len; sy /= len; }
+        stf(buf + 0x60, sx); stf(buf + 0x64, sy);
+    }
     stf(buf + 0x68, 0.0f); stf(buf + 0x6C, -1.0f); stf(buf + 0x70, 0.0f);   // Nunchuk held still
     stf(buf + 0x74, 1.0f);
     g_prevAcc[0] = g_acc[0]; g_prevAcc[1] = g_acc[1]; g_prevAcc[2] = g_acc[2];
