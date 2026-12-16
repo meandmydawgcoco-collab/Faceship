@@ -952,6 +952,17 @@ void gpu_read_efb(int x0, int y0, int w, int h, uint32_t* out) {
     GL(BindFramebuffer)(GL_FRAMEBUFFER, g_efbFbo);
 }
 
+uint32_t gpu_read_depth(int x, int y) {
+    break_batch();
+    GLuint v = 0xFFFFFFFFu;
+    GL(BindFramebuffer)(GL_READ_FRAMEBUFFER, g_efbFbo);
+    GL(PixelStorei)(GL_PACK_ALIGNMENT, 4);
+    // the middle of the (scaled-up) pixel; EFB row y is render-target row y
+    GL(ReadPixels)(x * g_scale + g_scale / 2, y * g_scale + g_scale / 2, 1, 1, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &v);
+    GL(BindFramebuffer)(GL_FRAMEBUFFER, g_efbFbo);
+    return v >> 8;
+}
+
 static void quad_pass(GLuint prog, GLint rectLoc, float x0, float y0, float x1, float y1) {
     GL(UseProgram)(prog);
     GL(Uniform4f)(rectLoc, x0, y0, x1, y1);

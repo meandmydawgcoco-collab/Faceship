@@ -27,6 +27,8 @@ void gpu_draw(const GpuVtx* v, int nv, const uint32_t* idx, int ni);
 bool gpu_efb_copy(uint32_t ctrl);
 // Read the EFB back at 1x into 0xRRGGBBAA pixels (for tests and saved pictures).
 void gpu_read_efb(int x0, int y0, int w, int h, uint32_t* out);
+// Depth at EFB pixel (x, y) as the Wii stores it: 0 (near) .. 0xFFFFFF (far).
+uint32_t gpu_read_depth(int x, int y);
 bool gpu_readback_wanted();                // tests / G2_SAVE_FRAMES want the TV picture in game memory too
 void gpu_frame_done();                     // once per TV picture: texture cache bookkeeping
 // Draw the last TV picture into the current window (letterboxed to aspect), not swapping.

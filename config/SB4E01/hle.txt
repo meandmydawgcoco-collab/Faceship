@@ -51,3 +51,6 @@ run__14JASAudioThreadFv # the audio thread: parked (asleep) until PC audio mixin
 
 # Graphics (temporary until the GPU milestone): the pretend GPU finishes instantly
 # (GXDrawDone is no longer replaced: the GPU command reader raises the real "draw done" interrupt)
+
+# EFB depth read (0xC8000000 + ...): answered from the renderer's depth buffer
+GXPeekZ

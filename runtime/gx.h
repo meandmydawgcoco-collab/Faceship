@@ -34,3 +34,9 @@ struct GxTimer {
 // thread first (to take over the OpenGL context). G2_GX_THREAD=0 turns it off.
 bool gx_thread_start(std::function<void()> onStart);
 bool gx_threaded();
+// Run fn once every graphics command sent so far has been drawn: right away
+// without the drawing thread, otherwise on that thread at the right point.
+void gx_after_commands(std::function<void()> fn);
+// GXPeekZ: the depth (0 near .. 0xFFFFFF far) at EFB pixel (x, y). With the
+// drawing thread the answer is from the last time it was asked (about a frame old).
+uint32_t gx_peek_z(uint32_t x, uint32_t y);

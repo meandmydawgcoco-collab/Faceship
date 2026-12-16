@@ -19,6 +19,8 @@
 #include <thread>
 #include <functional>
 #include <cstring>
+#include <deque>
+#include <mutex>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #define CPU_RELAX() _mm_pause()
@@ -214,6 +216,25 @@ static uint8_t* g_ring = nullptr;
 static std::atomic<size_t> g_ringHead{0}, g_ringTail{0};   // head: written by the game; tail: read by drawing
 static size_t g_headLocal = 0, g_tailSeen = 0;             // the game's own copies
 static bool g_threaded = false;
+// Jobs to run on the drawing thread once it has read up to a given ring position.
+struct GxMarker { size_t pos; std::function<void()> fn; };
+static std::mutex g_markMx;
+static std::deque<GxMarker> g_marks;
+static std::atomic<bool> g_haveMarks{false};
+
+// Runs the jobs the drawing thread has reached; returns the next job's position (or SIZE_MAX).
+static size_t run_markers(size_t t) {
+    for (;;) {
+        std::function<void()> fn;
+        {
+            std::lock_guard<std::mutex> lk(g_markMx);
+            if (g_marks.empty()) { g_haveMarks = false; return SIZE_MAX; }
+            if (g_marks.front().pos > t) return g_marks.front().pos;
+            fn = std::move(g_marks.front().fn); g_marks.pop_front();
+        }
+        fn();
+    }
+}
 
 static void gx_thread_main(std::function<void()> onStart) {
     if (onStart) onStart();
@@ -221,6 +242,8 @@ static void gx_thread_main(std::function<void()> onStart) {
     int idle = 0;
     for (;;) {
         size_t t = g_ringTail.load(std::memory_order_relaxed), h = g_ringHead.load(std::memory_order_acquire);
+        size_t nextMark = g_haveMarks.load(std::memory_order_acquire) ? run_markers(t) : SIZE_MAX;
+        if (nextMark != SIZE_MAX && nextMark < h) h = nextMark;   // stop at the next job
         if (h == t) {
             if (++idle < 4000) CPU_RELAX();
             else if (idle < 8000) std::this_thread::yield();
@@ -248,6 +271,13 @@ bool gx_thread_start(std::function<void()> onStart) {
     return true;
 }
 bool gx_threaded() { return g_threaded; }
+
+void gx_after_commands(std::function<void()> fn) {
+    if (!g_threaded) { fn(); return; }
+    std::lock_guard<std::mutex> lk(g_markMx);
+    g_marks.push_back({g_headLocal, std::move(fn)});
+    g_haveMarks.store(true, std::memory_order_release);
+}
 
 static inline void ring_put(uint8_t b) {
     if (g_headLocal - g_tailSeen >= kRing - 64) {        // full: wait for the drawing thread

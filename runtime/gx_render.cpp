@@ -21,6 +21,7 @@ static int g_dbgVtx = 0;
 #include <algorithm>
 #include <cstdlib>
 #include <vector>
+#include <atomic>
 
 namespace {
 // ---------------------------------------------------------------- GPU state
@@ -702,7 +703,24 @@ void efb_copy_software(uint32_t ctrl) {
             for (int x = x0; x < std::min(EFB_W, x0 + w); x++) { efbColor[y * EFB_W + x] = col; efbDepth[y * EFB_W + x] = z; }
     }
 }
+std::atomic<uint32_t> g_peekZ{0xFFFFFFu};
 }  // namespace
+
+// GXPeekZ. The game reads depth straight from the EFB (e.g. how far away the
+// thing under the Wii Remote pointer is). Without an answer every read was 0,
+// "touching the lens", so the pointer could never land on anything.
+uint32_t gx_peek_z(uint32_t x, uint32_t y) {
+    if (x >= (uint32_t)EFB_W || y >= (uint32_t)EFB_H) return 0xFFFFFFu;
+    gx_after_commands([x, y] {
+        uint32_t z = gpu_active() ? gpu_read_depth((int)x, (int)y)
+                                  : (uint32_t)std::lround(std::clamp(efbDepth[y * EFB_W + x], 0.0f, 1.0f) * 16777215.0f);
+        g_peekZ.store(z, std::memory_order_relaxed);
+        static const bool log = std::getenv("G2_PEEK_LOG") != nullptr;
+        if (log) std::fprintf(stderr, "[peekz] (%u,%u) = %06X\n", x, y, z);
+    });
+    return g_peekZ.load(std::memory_order_relaxed);
+}
+
 
 // A "!log" line in the G2_INPUT_LIVE file logs the next TV picture like G2_GX_LOG_FRAME.
 void gx_request_log() { request_log_next(); }

@@ -25,3 +25,9 @@ HLE(__write_console) {
 
 // Audio (the DSP and the sound thread) lives in runtime/audio.cpp.
 
+
+// GXPeekZ(x, y, &z): reads depth straight out of the EFB (the Wii maps it at
+// 0xC8000000, which we don't emulate). The Wii Remote pointer uses it to tell
+// how far away the thing under it is; with no answer it could hit nothing.
+#include "gx.h"
+HLE(GXPeekZ) { st32(c->r[5], gx_peek_z(c->r[3] & 0xFFFF, c->r[4] & 0xFFFF)); }

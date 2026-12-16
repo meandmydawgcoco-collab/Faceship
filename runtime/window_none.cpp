@@ -12,6 +12,7 @@ int gpu_scale() { return 1; }
 void gpu_draw(const GpuVtx*, int, const uint32_t*, int) {}
 bool gpu_efb_copy(uint32_t) { return false; }
 void gpu_read_efb(int, int, int, int, uint32_t*) {}
+uint32_t gpu_read_depth(int, int) { return 0xFFFFFF; }
 bool gpu_readback_wanted() { return false; }
 void gpu_request_readback() {}
 void gpu_frame_done() {}
