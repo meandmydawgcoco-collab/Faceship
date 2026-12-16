@@ -183,7 +183,7 @@ int gx_selftest() {
     // viewport 640x480
     xfw(0x101A, {fu(320), fu(-240), fu(16777215.0f), fu(320 + 342), fu(240 + 342), fu(16777215.0f)});
     bpw(0x20, (342u) | (342u << 12));                       // scissor top-left
-    bpw(0x21, (342u + 639) | ((342u + 479) << 12));         // scissor bottom-right
+    bpw(0x21, (342u + 479) | ((342u + 639) << 12));         // scissor bottom-right (y low, x high)
     bpw(0x40, 1 | (3 << 1) | (1 << 4));                     // depth test <=, write depth
     bpw(0x41, (1 << 3) | (1 << 4));                         // write colour and alpha
     bpw(0x00, 0);                                            // no culling, 1 TEV stage, no textures

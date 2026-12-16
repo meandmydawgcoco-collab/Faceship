@@ -27,6 +27,10 @@
 #include <unordered_map>
 #include <filesystem>
 #include <algorithm>
+#include <mutex>
+#include <condition_variable>
+#include <thread>
+#include <atomic>
 
 namespace fs = std::filesystem;
 const uint8_t* tex_tmem_ptr(uint32_t tmemAddr);   // gx_texture.cpp
@@ -59,7 +63,8 @@ namespace {
     F(void, GenFramebuffers, (GLsizei, GLuint*)) F(void, BindFramebuffer, (GLenum, GLuint)) \
     F(void, FramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint)) F(GLenum, CheckFramebufferStatus, (GLenum)) \
     F(void, BlitFramebuffer, (GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)) \
-    F(void, DeleteFramebuffers, (GLsizei, const GLuint*))
+    F(void, DeleteFramebuffers, (GLsizei, const GLuint*)) F(void, Flush, (void)) \
+    F(GLsync, FenceSync, (GLenum, GLbitfield)) F(GLenum, ClientWaitSync, (GLsync, GLbitfield, GLuint64)) F(void, DeleteSync, (GLsync))
 
 #define DECLARE(ret, name, args) typedef ret (APIENTRY* PFN_##name) args; PFN_##name gl##name##_;
 GL_FUNCS(DECLARE)
@@ -109,8 +114,9 @@ const int EFB_W = 640, EFB_H = 528;
 GLuint g_efbFbo, g_efbColor, g_efbDepth;
 GLuint g_prog, g_vao, g_vbo, g_ibo, g_white, g_quadVao;
 GLuint g_presentProg, g_copyProg, g_copyFbo, g_readFbo, g_readTex;
+GLint u_constAlpha;
 GLint u_stages, u_stage, u_reg, u_konst, u_swap, u_alpha, u_tex[8];
-GLint u_copyMode, u_copyRect, u_copySrc;
+GLint u_copyFmt, u_copyDepth, u_copyIntensity, u_copyNoAlpha, u_copyRect, u_copySrc;
 GLint u_presentRect;
 uint64_t g_frame = 1;
 
@@ -146,6 +152,7 @@ uniform ivec4 uReg[4];
 uniform ivec4 uKonst[4];
 uniform uvec4 uSwap[4];
 uniform uint uAlpha;
+uniform uint uConstAlpha;
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
 uniform sampler2D uTex4; uniform sampler2D uTex5; uniform sampler2D uTex6; uniform sampler2D uTex7;
 
@@ -193,35 +200,58 @@ void main() {
         if (texOn) { vec3 t = tcoord(coord); texRaw = ivec4(tsample(map, t.xy / t.z) * 255.0 + 0.5); }
         if (chan == 0u) rasRaw = c0; else if (chan == 1u) rasRaw = c1;
         ivec4 tex = swz(texRaw, (aenv >> 2) & 3u), ras = swz(rasRaw, aenv & 3u);
-        int res[4];
-        for (int k = 0; k < 3; k++) {
-            int ins[4];
-            for (int j = 0; j < 4; j++) {
-                uint sel = (cenv >> uint(12 - 4 * j)) & 15u;   // j: 0 = a, 1 = b, 2 = c, 3 = d
-                int v = 0;
-                if (sel == 0u) v = reg[0][k]; else if (sel == 1u) v = reg[0][3];
-                else if (sel == 2u) v = reg[1][k]; else if (sel == 3u) v = reg[1][3];
-                else if (sel == 4u) v = reg[2][k]; else if (sel == 5u) v = reg[2][3];
-                else if (sel == 6u) v = reg[3][k]; else if (sel == 7u) v = reg[3][3];
-                else if (sel == 8u) v = tex[k]; else if (sel == 9u) v = tex[3];
-                else if (sel == 10u) v = ras[k]; else if (sel == 11u) v = ras[3];
-                else if (sel == 12u) v = 255; else if (sel == 13u) v = 128;
-                else if (sel == 14u) v = konst(kc, k, false);
-                ins[j] = v;
-            }
-            res[k] = combine(ins[3], ins[0], ins[1], ins[2], cenv);
+        ivec3 cin[4]; int ain[4];
+        for (int j = 0; j < 4; j++) {          // j: 0 = a, 1 = b, 2 = c, 3 = d
+            uint sel = (cenv >> uint(12 - 4 * j)) & 15u;
+            ivec3 v = ivec3(0);
+            if (sel == 0u) v = reg[0].rgb; else if (sel == 1u) v = ivec3(reg[0].a);
+            else if (sel == 2u) v = reg[1].rgb; else if (sel == 3u) v = ivec3(reg[1].a);
+            else if (sel == 4u) v = reg[2].rgb; else if (sel == 5u) v = ivec3(reg[2].a);
+            else if (sel == 6u) v = reg[3].rgb; else if (sel == 7u) v = ivec3(reg[3].a);
+            else if (sel == 8u) v = tex.rgb; else if (sel == 9u) v = ivec3(tex.a);
+            else if (sel == 10u) v = ras.rgb; else if (sel == 11u) v = ivec3(ras.a);
+            else if (sel == 12u) v = ivec3(255); else if (sel == 13u) v = ivec3(128);
+            else if (sel == 14u) v = ivec3(konst(kc, 0, false), konst(kc, 1, false), konst(kc, 2, false));
+            cin[j] = v;
+            uint asel = (aenv >> uint(13 - 3 * j)) & 7u;
+            int w = 0;
+            if (asel == 0u) w = reg[0].a; else if (asel == 1u) w = reg[1].a; else if (asel == 2u) w = reg[2].a;
+            else if (asel == 3u) w = reg[3].a; else if (asel == 4u) w = tex.a; else if (asel == 5u) w = ras.a;
+            else if (asel == 6u) w = konst(ka, 3, true);
+            ain[j] = w;
         }
-        {
-            int ins[4];
-            for (int j = 0; j < 4; j++) {
-                uint sel = (aenv >> uint(13 - 3 * j)) & 7u;
-                int v = 0;
-                if (sel == 0u) v = reg[0][3]; else if (sel == 1u) v = reg[1][3]; else if (sel == 2u) v = reg[2][3];
-                else if (sel == 3u) v = reg[3][3]; else if (sel == 4u) v = tex[3]; else if (sel == 5u) v = ras[3];
-                else if (sel == 6u) v = konst(ka, 3, true);
-                ins[j] = v;
+        int res[4];
+        if (((cenv >> 16) & 3u) == 3u) {        // compare mode: d + (a OP b ? c : 0)
+            uint mode = (((cenv >> 20) & 3u) << 1) | ((cenv >> 18) & 1u);
+            ivec3 A = cin[0] & 255, B = cin[1] & 255;
+            for (int k = 0; k < 3; k++) {
+                bool hit;
+                if (mode == 0u) hit = A.r > B.r; else if (mode == 1u) hit = A.r == B.r;
+                else if (mode == 2u) hit = (A.g * 256 + A.r) > (B.g * 256 + B.r);
+                else if (mode == 3u) hit = (A.g * 256 + A.r) == (B.g * 256 + B.r);
+                else if (mode == 4u) hit = (A.b * 65536 + A.g * 256 + A.r) > (B.b * 65536 + B.g * 256 + B.r);
+                else if (mode == 5u) hit = (A.b * 65536 + A.g * 256 + A.r) == (B.b * 65536 + B.g * 256 + B.r);
+                else if (mode == 6u) hit = A[k] > B[k]; else hit = A[k] == B[k];
+                float v = float(cin[3][k] + (hit ? (cin[2][k] & 255) : 0));
+                res[k] = int(((cenv >> 19) & 1u) != 0u ? clamp(v, 0.0, 255.0) : clamp(v, -1024.0, 1023.0));
             }
-            res[3] = combine(ins[3], ins[0], ins[1], ins[2], aenv);
+        } else {
+            for (int k = 0; k < 3; k++) res[k] = combine(cin[3][k], cin[0][k], cin[1][k], cin[2][k], cenv);
+        }
+        if (((aenv >> 16) & 3u) == 3u) {
+            uint mode = (((aenv >> 20) & 3u) << 1) | ((aenv >> 18) & 1u);
+            ivec3 A = cin[0] & 255, B = cin[1] & 255;   // modes 0-5 compare the colour inputs
+            bool hit;
+            if (mode == 0u) hit = A.r > B.r; else if (mode == 1u) hit = A.r == B.r;
+            else if (mode == 2u) hit = (A.g * 256 + A.r) > (B.g * 256 + B.r);
+            else if (mode == 3u) hit = (A.g * 256 + A.r) == (B.g * 256 + B.r);
+            else if (mode == 4u) hit = (A.b * 65536 + A.g * 256 + A.r) > (B.b * 65536 + B.g * 256 + B.r);
+            else if (mode == 5u) hit = (A.b * 65536 + A.g * 256 + A.r) == (B.b * 65536 + B.g * 256 + B.r);
+            else if (mode == 6u) hit = (ain[0] & 255) > (ain[1] & 255); else hit = (ain[0] & 255) == (ain[1] & 255);
+            float v = float(ain[3] + (hit ? (ain[2] & 255) : 0));
+            res[3] = int(((aenv >> 19) & 1u) != 0u ? clamp(v, 0.0, 255.0) : clamp(v, -1024.0, 1023.0));
+        } else {
+            res[3] = combine(ain[3], ain[0], ain[1], ain[2], aenv);
         }
         int cd = int((cenv >> 22) & 3u), ad = int((aenv >> 22) & 3u);
         reg[cd].r = res[0]; reg[cd].g = res[1]; reg[cd].b = res[2];
@@ -233,6 +263,7 @@ void main() {
     uint lg = (uAlpha >> 22) & 3u;
     bool pass = lg == 0u ? (r0 && r1) : lg == 1u ? (r0 || r1) : lg == 2u ? (r0 != r1) : (r0 == r1);
     if (!pass) discard;
+    if ((uConstAlpha & 256u) != 0u) outc.a = int(uConstAlpha & 255u);   // BP 0x42: fixed alpha written to the EFB
     oColor = vec4(outc) / 255.0;
 }
 )";
@@ -253,12 +284,41 @@ void main() { oColor = vec4(texture(uSrc, vec2(vUV.x, 1.0 - vUV.y)).rgb, 1.0); }
 )";
 // EFB -> texture copies: 0 = colour, 1 = intensity (the Wii's Y formula), 2 = depth.
 const char* kCopyFS = R"(#version 330 core
-in vec2 vUV; out vec4 oColor; uniform sampler2D uSrc; uniform int uMode;
+// EFB -> texture copies. The result is stored the way the game will read it
+// back (as I8, IA8, RGB565, ...), so e.g. an "alpha only" copy becomes (A,A,A,A).
+in vec2 vUV; out vec4 oColor; uniform sampler2D uSrc;
+uniform int uFmt;        // copy format, 0-15
+uniform int uDepth;      // 1: the source is the depth buffer
+uniform int uIntensity;  // 1: convert colour to the Wii's intensity (Y)
+uniform int uNoAlpha;    // 1: the EFB has no alpha channel (RGB8 / RGB565 pixel format)
+float byte_of(float v) { return floor(v + 0.5) / 255.0; }
 void main() {
     vec4 c = texture(uSrc, vUV);
-    if (uMode == 1) { float y = clamp(0.257 * c.r + 0.504 * c.g + 0.098 * c.b + 16.0 / 255.0, 0.0, 1.0); oColor = vec4(y); }
-    else if (uMode == 2) oColor = vec4(c.r);
-    else oColor = c;
+    if (uDepth == 1) {
+        float z = floor(clamp(c.r, 0.0, 1.0) * 16777215.0 + 0.5);
+        float hi = floor(z / 65536.0), mid = mod(floor(z / 256.0), 256.0), lo = mod(z, 256.0);
+        if (uFmt == 6) { oColor = vec4(hi, mid, lo, 255.0) / 255.0; return; }            // Z24X8
+        if (uFmt == 3) { oColor = vec4(vec3(mid), hi) / 255.0; return; }                  // Z16 (read as IA8)
+        if (uFmt == 11) { oColor = vec4(vec3(lo), mid) / 255.0; return; }                 // Z16L
+        if (uFmt == 9) { oColor = vec4(mid) / 255.0; return; }                            // Z8M
+        if (uFmt == 10) { oColor = vec4(lo) / 255.0; return; }                            // Z8L
+        if (uFmt == 12) { oColor = vec4(vec3(lo), mid) / 255.0; return; }
+        oColor = vec4(hi) / 255.0; return;                                                // Z4 / Z8
+    }
+    if (uNoAlpha == 1) c.a = 1.0;
+    if (uIntensity == 1) {
+        float y = clamp(0.257 * c.r + 0.504 * c.g + 0.098 * c.b + 16.0 / 255.0, 0.0, 1.0);
+        c.rgb = vec3(y);
+    }
+    if (uFmt == 0 || uFmt == 1 || uFmt == 8) oColor = vec4(c.r);                         // R4 / R8 (I4 / I8)
+    else if (uFmt == 2 || uFmt == 3) oColor = vec4(vec3(c.r), c.a);                       // RA4 / RA8 (IA4 / IA8)
+    else if (uFmt == 4) oColor = vec4(c.rgb, 1.0);                                        // RGB565
+    else if (uFmt == 7) oColor = vec4(c.a);                                               // A8
+    else if (uFmt == 9) oColor = vec4(c.g);                                               // G8
+    else if (uFmt == 10) oColor = vec4(c.b);                                              // B8
+    else if (uFmt == 11) oColor = vec4(vec3(c.g), c.r);                                   // RG8 (read as IA8)
+    else if (uFmt == 12) oColor = vec4(vec3(c.b), c.g);                                   // GB8
+    else oColor = c;                                                                      // RGB5A3 / RGBA8
 }
 )";
 
@@ -431,7 +491,9 @@ GLuint texture_for(const TexKey& k) {
 
 GLint wrap_mode(uint32_t m) { return m == 1 ? GL_REPEAT : m == 2 ? GL_MIRRORED_REPEAT : GL_CLAMP_TO_EDGE; }
 
-GLenum blend_factor(uint32_t f, bool src) {
+GLenum blend_factor(uint32_t f, bool src, bool noAlpha = false) {
+    if (noAlpha && f == 6) return GL_ONE;     // no alpha in the EFB: it reads as fully opaque
+    if (noAlpha && f == 7) return GL_ZERO;
     switch (f) {
         case 0: return GL_ZERO; case 1: return GL_ONE;
         case 2: return src ? GL_DST_COLOR : GL_SRC_COLOR;
@@ -448,6 +510,7 @@ GLenum blend_factor(uint32_t f, bool src) {
 struct GxDrawState {
     GLuint st[64]; GLint reg[16], kon[16]; GLuint sw[16]; GLuint alpha; GLint stages;
     GLuint depthFunc, depthMask, colorMask, blend, cull;   // packed pixel-unit settings
+    GLuint constAlpha;
     GLint sc[4];
     GLuint tex[8], wrap[8], filt[8];
 };
@@ -491,15 +554,18 @@ void gather_state(GxDrawState& d) {
         d.sw[4 * t] = k0 & 3; d.sw[4 * t + 1] = (k0 >> 2) & 3; d.sw[4 * t + 2] = k1 & 3; d.sw[4 * t + 3] = (k1 >> 2) & 3;
     }
     d.alpha = bp[0xF3] & 0xFFFFFF;
+    d.constAlpha = bp[0x42] & 0x1FF;
     uint32_t zm = bp[0x40];
     d.depthFunc = (zm & 1) ? GL_NEVER + ((zm >> 1) & 7) : GL_ALWAYS;
     d.depthMask = (zm >> 4) & 1;
     uint32_t bm = bp[0x41];
     d.colorMask = ((bm >> 3) & 1) | ((bm >> 4) & 1) << 1;
+    uint32_t pixfmt = bp[0x43] & 7;
     d.blend = (bm & 1) ? (1 | (bm & 0xFE0)) : 0;
+    if (d.blend && (pixfmt == 0 || pixfmt == 2)) d.blend |= 1u << 16;   // EFB without alpha
     d.cull = (bp[0x00] >> 14) & 3;
-    int sx0 = (int)(bp[0x20] & 0x7FF) - 342, sy0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;
-    int sx1 = (int)(bp[0x21] & 0x7FF) - 342, sy1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
+    int sy0 = (int)(bp[0x20] & 0x7FF) - 342, sx0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;   // BP 0x20: top in bits 0-10, left in 12-22
+    int sy1 = (int)(bp[0x21] & 0x7FF) - 342, sx1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
     if (!bp[0x21]) { sx0 = 0; sy0 = 0; sx1 = EFB_W - 1; sy1 = EFB_H - 1; }
     sx0 = std::max(sx0, 0); sy0 = std::max(sy0, 0); sx1 = std::min(sx1, EFB_W - 1); sy1 = std::min(sy1, EFB_H - 1);
     if (sx1 < sx0 || sy1 < sy0) { d.sc[0] = d.sc[1] = d.sc[2] = d.sc[3] = 0; }
@@ -534,7 +600,7 @@ void set_gl_state(const GxDrawState& d, const GxDrawState* old) {
         if (d.blend & 1) {
             GL(Enable)(GL_BLEND);
             if ((d.blend >> 11) & 1) { GL(BlendEquation)(GL_FUNC_REVERSE_SUBTRACT); GL(BlendFunc)(GL_ONE, GL_ONE); }
-            else { GL(BlendEquation)(GL_FUNC_ADD); GL(BlendFunc)(blend_factor((d.blend >> 8) & 7, true), blend_factor((d.blend >> 5) & 7, false)); }
+            else { GL(BlendEquation)(GL_FUNC_ADD); GL(BlendFunc)(blend_factor((d.blend >> 8) & 7, true, (d.blend >> 16) & 1), blend_factor((d.blend >> 5) & 7, false, (d.blend >> 16) & 1)); }
         } else GL(Disable)(GL_BLEND);
     }
     if (all || d.cull != old->cull) {
@@ -549,6 +615,7 @@ void set_gl_state(const GxDrawState& d, const GxDrawState* old) {
     if (all || std::memcmp(d.kon, old->kon, sizeof d.kon)) GL(Uniform4iv)(u_konst, 4, d.kon);
     if (all || std::memcmp(d.sw, old->sw, sizeof d.sw)) GL(Uniform4uiv)(u_swap, 4, d.sw);
     if (all || d.alpha != old->alpha) GL(Uniform1ui)(u_alpha, d.alpha);
+    if (all || d.constAlpha != old->constAlpha) GL(Uniform1ui)(u_constAlpha, d.constAlpha);
     for (int m = 0; m < 8; m++) {
         if (!all && d.tex[m] == old->tex[m] && d.wrap[m] == old->wrap[m] && d.filt[m] == old->filt[m]) continue;
         GL(ActiveTexture)(GL_TEXTURE0 + m);
@@ -588,9 +655,11 @@ bool setup() {
     u_stages = GL(GetUniformLocation)(g_prog, "uStages"); u_stage = GL(GetUniformLocation)(g_prog, "uStage");
     u_reg = GL(GetUniformLocation)(g_prog, "uReg"); u_konst = GL(GetUniformLocation)(g_prog, "uKonst");
     u_swap = GL(GetUniformLocation)(g_prog, "uSwap"); u_alpha = GL(GetUniformLocation)(g_prog, "uAlpha");
+    u_constAlpha = GL(GetUniformLocation)(g_prog, "uConstAlpha");
     GL(UseProgram)(g_prog);
     for (int i = 0; i < 8; i++) { char n[16]; std::snprintf(n, sizeof n, "uTex%d", i); GL(Uniform1i)(GL(GetUniformLocation)(g_prog, n), i); }
-    u_copyMode = GL(GetUniformLocation)(g_copyProg, "uMode"); u_copyRect = GL(GetUniformLocation)(g_copyProg, "uRect");
+    u_copyFmt = GL(GetUniformLocation)(g_copyProg, "uFmt"); u_copyDepth = GL(GetUniformLocation)(g_copyProg, "uDepth");
+    u_copyIntensity = GL(GetUniformLocation)(g_copyProg, "uIntensity"); u_copyNoAlpha = GL(GetUniformLocation)(g_copyProg, "uNoAlpha"); u_copyRect = GL(GetUniformLocation)(g_copyProg, "uRect");
     u_presentRect = GL(GetUniformLocation)(g_presentProg, "uRect");
     GL(UseProgram)(g_copyProg); GL(Uniform1i)(GL(GetUniformLocation)(g_copyProg, "uSrc"), 0);
     GL(UseProgram)(g_presentProg); GL(Uniform1i)(GL(GetUniformLocation)(g_presentProg, "uSrc"), 0);
@@ -782,7 +851,11 @@ bool gpu_efb_copy(uint32_t ctrl) {
         GL(ActiveTexture)(GL_TEXTURE0);
         GL(BindTexture)(GL_TEXTURE_2D, depth ? g_efbDepth : g_efbColor);
         GL(UseProgram)(g_copyProg);
-        GL(Uniform1i)(u_copyMode, depth ? 2 : intensity ? 1 : 0);
+        uint32_t pixfmt = bp[0x43] & 7;
+        GL(Uniform1i)(u_copyFmt, (int)(((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3));
+        GL(Uniform1i)(u_copyDepth, depth ? 1 : 0);
+        GL(Uniform1i)(u_copyIntensity, intensity ? 1 : 0);
+        GL(Uniform1i)(u_copyNoAlpha, (pixfmt == 0 || pixfmt == 2) ? 1 : 0);
         // EFB rows go top-down from texture row 0, and so do Wii textures: no flip.
         quad_pass(g_copyProg, u_copyRect, (float)x0 / EFB_W, (float)y0 / EFB_H, (float)(x0 + w) / EFB_W, (float)(y0 + hgt) / EFB_H);
         c.memHash = mem_probe(dst);
@@ -801,7 +874,62 @@ bool gpu_efb_copy(uint32_t ctrl) {
     return toXfb;
 }
 
+// ---------------------------------------------------------------- showing pictures
+// On a thread of its own with a second (shared) OpenGL context: waiting for the
+// screen to refresh then never holds up drawing.
+static std::mutex g_presMx;
+static std::condition_variable g_presCv;
+static GLsync g_presFence = nullptr;
+static bool g_presNew = false, g_presThreaded = false;
+
+static void present_draw(GLuint vao, int winW, int winH, float aspect) {
+    GL(BindFramebuffer)(GL_FRAMEBUFFER, 0);
+    GL(Disable)(GL_SCISSOR_TEST); GL(Disable)(GL_BLEND); GL(Disable)(GL_DEPTH_TEST); GL(Disable)(GL_CULL_FACE);
+    GL(ColorMask)(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    GL(Viewport)(0, 0, winW, winH);
+    GL(ClearColor)(0, 0, 0, 1);
+    GL(Clear)(GL_COLOR_BUFFER_BIT);
+    if (!g_haveFrame || !g_xfb.tex) return;
+    int vw = winW, vh = (int)std::lround(winW / aspect);
+    if (vh > winH) { vh = winH; vw = (int)std::lround(winH * aspect); }
+    GL(Viewport)((winW - vw) / 2, (winH - vh) / 2, vw, vh);
+    GL(ActiveTexture)(GL_TEXTURE0);
+    GL(BindTexture)(GL_TEXTURE_2D, g_xfb.tex);
+    GL(UseProgram)(g_presentProg);
+    GL(Uniform4f)(u_presentRect, 0, 0, 1, 1);
+    GL(BindVertexArray)(vao);
+    GL(DrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+void gpu_present_thread_start(void (*bind)(), void (*swap)(), void (*size)(int*, int*, float*)) {
+    g_presThreaded = true;
+    std::thread([bind, swap, size] {
+        bind();
+        GLuint vao; GL(GenVertexArrays)(1, &vao);   // VAOs are not shared between contexts
+        for (;;) {
+            GLsync f;
+            {
+                std::unique_lock<std::mutex> lk(g_presMx);
+                g_presCv.wait(lk, [] { return g_presNew; });
+                g_presNew = false; f = g_presFence; g_presFence = nullptr;
+            }
+            if (f) { GL(ClientWaitSync)(f, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull); GL(DeleteSync)(f); }
+            int w = 1, h = 1; float a = 4.0f / 3.0f; size(&w, &h, &a);
+            present_draw(vao, w, h, a);
+            swap();
+        }
+    }).detach();
+}
+
 void gpu_frame_done() {
+    if (g_presThreaded) {
+        GLsync f = GL(FenceSync)(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        GL(Flush)();
+        std::lock_guard<std::mutex> lk(g_presMx);
+        if (g_presFence) GL(DeleteSync)(g_presFence);   // the shower skipped that one
+        g_presFence = f; g_presNew = true;
+        g_presCv.notify_one();
+    }
     g_frame++;
     g_stateDirty = true;   // textures are checked again each frame
     if (g_presentHook) g_presentHook();

@@ -517,8 +517,8 @@ void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
     if (cull == 1 && area > 0) return;
     if (cull == 2 && area < 0) return;
     // scissor (BP 0x20/0x21); coordinates carry a 342 bias
-    int sx0 = (int)(bp[0x20] & 0x7FF) - 342, sy0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;
-    int sx1 = (int)(bp[0x21] & 0x7FF) - 342, sy1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
+    int sy0 = (int)(bp[0x20] & 0x7FF) - 342, sx0 = (int)((bp[0x20] >> 12) & 0x7FF) - 342;   // BP 0x20: top in bits 0-10, left in 12-22
+    int sy1 = (int)(bp[0x21] & 0x7FF) - 342, sx1 = (int)((bp[0x21] >> 12) & 0x7FF) - 342;
     if (!bp[0x21]) { sx0 = 0; sy0 = 0; sx1 = EFB_W - 1; sy1 = EFB_H - 1; }
     int minx = std::max({0, sx0, (int)std::floor(std::min({a.x, b.x, c.x}))});
     int maxx = std::min({EFB_W - 1, sx1, (int)std::ceil(std::max({a.x, b.x, c.x}))});
@@ -545,8 +545,46 @@ void triangle(const Vtx& a, const Vtx& b, const Vtx& c) {
 uint8_t clamp8(float v) { return (uint8_t)std::clamp(v, 0.0f, 255.0f); }
 void efb_copy_software(uint32_t ctrl);
 
+// G2_GX_LOG_FRAME=N: describe every draw and copy of TV picture number N (for finding drawing bugs)
+static const long kLogFrame = std::getenv("G2_GX_LOG_FRAME") ? std::atol(std::getenv("G2_GX_LOG_FRAME")) : -1;
+static bool log_this_frame() { return kLogFrame >= 0 && (long)stats.xfbCopies == kLogFrame; }
+static void log_draw(uint32_t prim, uint32_t count, const Vtx* v) {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f; int behind = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        float w = v[i].gpos[3]; if (w <= 1e-6f) { behind++; continue; }
+        float sx = (v[i].gpos[0] / w + 1) * 0.5f * EFB_W, sy = (v[i].gpos[1] / w + 1) * 0.5f * EFB_H;
+        x0 = std::min(x0, sx); x1 = std::max(x1, sx); y0 = std::min(y0, sy); y1 = std::max(y1, sy);
+    }
+    int stages = (int)((bp[0x00] >> 10) & 15) + 1, ntex = (int)((bp[0x00] >> 4) & 15), nch = (int)(xfReg[0x09] & 3);
+    std::fprintf(stderr, "[draw] prim %02X n=%u box (%.0f,%.0f)-(%.0f,%.0f)%s | tev %d tex %d chans %d texgens %u | z %03X blend %04X alpha %06X | c0 %02X%02X%02X%02X\n",
+        prim, count, x0, y0, x1, y1, behind ? " (some behind)" : "", stages, ntex, nch, xfReg[0x3F] & 15,
+        bp[0x40] & 0xFFF, bp[0x41] & 0xFFFF, bp[0xF3] & 0xFFFFFF, v[0].r, v[0].g, v[0].b, v[0].a);
+    for (int i = 0; i < stages; i++) {
+        uint32_t tref = (bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0)) & 0xFFF;
+        std::fprintf(stderr, "    stage %d: color %06X alpha %06X  tex map %u%s coord %u, ras %u\n", i,
+            bp[0xC0 + 2 * i] & 0xFFFFFF, bp[0xC1 + 2 * i] & 0xFFFFFF, tref & 7, (tref >> 6) & 1 ? "" : " (off)", (tref >> 3) & 7, (tref >> 7) & 7);
+    }
+    for (int m = 0; m < 8; m++) {
+        uint32_t img0 = bp[m < 4 ? 0x88 + m : 0xA8 + m - 4], img3 = bp[m < 4 ? 0x94 + m : 0xB4 + m - 4];
+        bool used = false;
+        for (int i = 0; i < stages; i++) { uint32_t tref = bp[0x28 + i / 2] >> ((i & 1) ? 12 : 0); if (((tref >> 6) & 1) && (tref & 7) == (uint32_t)m) used = true; }
+        if (used) std::fprintf(stderr, "    texture %d: %08X fmt %u %ux%u mode %06X\n", m, (img3 & 0xFFFFFF) << 5, (img0 >> 20) & 15,
+            (img0 & 0x3FF) + 1, ((img0 >> 10) & 0x3FF) + 1, bp[m < 4 ? 0x80 + m : 0xA0 + m - 4] & 0xFFFFFF);
+    }
+    for (uint32_t t = 0; t < (xfReg[0x3F] & 15) && t < 2; t++)
+        std::fprintf(stderr, "    texgen %u: %08X  v0 st (%.3f, %.3f, %.3f)\n", t, xfReg[0x40 + t], v[0].s[t], v[0].t[t], v[0].q[t]);
+}
+static const bool kProfile = std::getenv("G2_GPU_STATS") != nullptr;   // per-step timings (they cost a little)
+static inline std::chrono::steady_clock::time_point prof_now() {
+    return kProfile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+}
 void efb_copy(uint32_t ctrl) {
     GxTimer timer(g_gxStats.nsCopy);
+    if (log_this_frame())
+        std::fprintf(stderr, "[copy] ctrl %06X src (%u,%u) %ux%u -> %08X  %s fmt %u%s%s pixfmt %u clear %06X%06X\n", ctrl,
+            bp[0x49] & 0x3FF, (bp[0x49] >> 10) & 0x3FF, (bp[0x4A] & 0x3FF) + 1, ((bp[0x4A] >> 10) & 0x3FF) + 1,
+            (bp[0x4B] & 0xFFFFFF) << 5, (ctrl >> 14) & 1 ? "to TV" : "to texture", ((ctrl >> 4) & 7) | ((ctrl >> 3) & 1) << 3,
+            (ctrl >> 9) & 1 ? " half" : "", (ctrl >> 11) & 1 ? " +clear" : "", bp[0x43] & 7, bp[0x4F] & 0xFFFF, bp[0x50] & 0xFFFF);
     int x0 = bp[0x49] & 0x3FF, y0 = (bp[0x49] >> 10) & 0x3FF;
     int w = (bp[0x4A] & 0x3FF) + 1, hgt = ((bp[0x4A] >> 10) & 0x3FF) + 1;
     uint32_t dst = (bp[0x4B] & 0xFFFFFF) << 5;
@@ -658,10 +696,6 @@ void gx_on_xf_indexed(uint32_t op, uint32_t value) {
 }
 
 uint64_t g_nsVerts = 0, g_nsPack = 0, g_nsSubmit = 0, g_vertsDone = 0;
-static const bool kProfile = std::getenv("G2_GPU_STATS") != nullptr;   // per-step timings (they cost a little)
-static inline std::chrono::steady_clock::time_point prof_now() {
-    return kProfile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-}
 void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
     GxTimer timer(g_gxStats.nsDraw);
     auto tA = prof_now();
@@ -690,6 +724,7 @@ void gx_on_draw(uint32_t prim, int fmt, uint32_t count, const uint8_t* data) {
         }
     }
     stats.vertices += count;
+    if (log_this_frame()) log_draw(prim, count, buf);
     auto tB = prof_now();
     g_nsVerts += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(tB - tA).count(); g_vertsDone += count;
     if (gpu_active()) {

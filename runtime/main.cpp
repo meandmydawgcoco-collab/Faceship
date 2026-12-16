@@ -20,7 +20,13 @@ void f_80004050(Ctx*);   // __start, the game's entry point
 int gx_selftest();
 int interp_selftest();
 
+#ifdef _WIN32
+extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int);
+#endif
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    timeBeginPeriod(1);   // 1 ms timer precision: short waits must not round up to 16 ms
+#endif
     if (argc >= 2 && std::string(argv[1]) == "--gx-selftest") {
         g_phys = (uint8_t*)std::calloc(1, 0x20000000);
         if (argc >= 3 && std::string(argv[2]) == "--gpu") {   // same pictures, drawn by the graphics chip

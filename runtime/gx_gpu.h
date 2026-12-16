@@ -41,3 +41,6 @@ void gpu_headless_bind();
 // *base to each index. Returns nullptr if there is nothing to draw.
 GpuVtx* gpu_begin_draw(int nv, int ni, uint32_t** idx, uint32_t* base);
 void gpu_state_dirty();                      // a pixel-unit register changed
+// Show pictures from a thread of its own: bind makes its (shared) context
+// current, swap shows the window, size reports the window size and aspect.
+void gpu_present_thread_start(void (*bind)(), void (*swap)(), void (*size)(int*, int*, float*));

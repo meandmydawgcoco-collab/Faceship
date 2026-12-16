@@ -138,11 +138,22 @@ static bool try_gl_window() {
     SDL_GL_SetSwapInterval(std::getenv("G2_VSYNC") ? 1 : 0);
     g_gl = true;
     {   int pw = 1, ph = 1; SDL_GetWindowSizeInPixels(g_window, &pw, &ph); g_pixW = pw; g_pixH = ph; }
-    // hand OpenGL to the drawing thread; it shows each picture as soon as it's drawn
+    // A second context, sharing textures, for the thread that shows pictures.
+    static SDL_GLContext presentCtx = nullptr;
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+    presentCtx = SDL_GL_CreateContext(g_window);
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+    if (presentCtx) SDL_GL_SetSwapInterval(std::getenv("G2_VSYNC") ? 1 : 0);
+    // hand OpenGL to the drawing thread
     SDL_GL_MakeCurrent(g_window, nullptr);
     if (gx_thread_start([] { SDL_GL_MakeCurrent(g_window, g_glctx); })) {
         g_glThread = true;
-        gpu_set_present_hook([] { gpu_present(g_pixW, g_pixH, g_aspect); SDL_GL_SwapWindow(g_window); });
+        if (presentCtx)
+            gpu_present_thread_start([] { SDL_GL_MakeCurrent(g_window, presentCtx); },
+                                     [] { SDL_GL_SwapWindow(g_window); },
+                                     [](int* w, int* h, float* a) { *w = g_pixW; *h = g_pixH; *a = g_aspect; });
+        else
+            gpu_set_present_hook([] { gpu_present(g_pixW, g_pixH, g_aspect); SDL_GL_SwapWindow(g_window); });
     } else SDL_GL_MakeCurrent(g_window, g_glctx);
     return true;
 }

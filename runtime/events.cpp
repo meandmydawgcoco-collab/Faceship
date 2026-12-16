@@ -14,6 +14,7 @@
 #include <chrono>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
 
 #define HLE(name) void HLE_##name(Ctx* c)
 static const uint32_t MSR_EE = 0x8000;
@@ -21,6 +22,7 @@ static const uint32_t MSR_EE = 0x8000;
 static std::deque<Event> g_queue;
 static std::mutex g_queueLock;          // the drawing thread posts GPU interrupts too
 static std::atomic<int> g_queueSize{0};
+static std::condition_variable g_queueCv;   // wakes the idle loop as soon as something arrives
 volatile uint32_t g_irqPending = 0;
 void deliver_from_poll(Ctx* c);
 
@@ -33,6 +35,7 @@ void events_post(Event e) {
     std::lock_guard<std::mutex> lk(g_queueLock);
     g_queue.push_back(std::move(e));
     g_queueSize.fetch_add(1, std::memory_order_release);
+    g_queueCv.notify_one();
 }
 void events_set_timer_hook(TimerHook h) { g_timers = h; }
 
@@ -94,7 +97,10 @@ static void idle_wait(Ctx* c) {
     while (ld32(SYM_RunQueueBits) == 0) {
         deliver(c);
         if (ld32(SYM_RunQueueBits) != 0) break;
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        {
+            std::unique_lock<std::mutex> lk(g_queueLock);
+            g_queueCv.wait_for(lk, std::chrono::microseconds(500), [] { return g_queueSize.load() != 0; });
+        }
         if (++waited == 4000)
         { std::fprintf(stderr, "[events] every game thread has been waiting for 2 seconds (nothing to wake them yet)\n"); threads_dump(); gx_fifo_debug(); }
     }
