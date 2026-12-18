@@ -47,6 +47,7 @@ This is a **work in progress**. It runs the game, but it is not finished and you
 - **Sound:** the game's own music and sound effects, mixed on the PC.
 - **Controls:** an Xbox-style controller (built for the ROG Xbox Ally X), plus keyboard, mouse and touch screen. The Star Pointer works, including aiming and locking on with Yoshi.
 - **Saves:** they work, and are kept in `%LOCALAPPDATA%\Galaxy2Recomp\nand`.
+- **Using a save from Dolphin or the internet:** in Dolphin, choose *Tools > Import Wii Save...* and pick the save file (a `data.bin`-style file from a Wii SD card or a save website). Then in this game open the PC menu (L3 + R3 or F1) and choose *Game > Copy save from Dolphin*. Your current save is backed up first, and the game restarts with the copied save. USA, European, Japanese and Korean saves all work.
 - **PC menu:** pause, settings, cheats, help for stuck players, and debug options (see below).
 
 **Not there yet / known issues**

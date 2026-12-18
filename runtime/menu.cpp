@@ -22,6 +22,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+std::string nand_import_dolphin_save(bool& ok);   // nand.cpp
 #endif
 
 namespace {
@@ -550,6 +551,14 @@ std::vector<Item> build_tab(int tab) {
                            "Runs the whole game slower or faster. Faster speeds need a fast PC."));
         v.push_back(action("Take a screenshot", [] { g_screenshot = true; menu_set_open(false); },
                            "Saves the game picture (without this menu) to the 'screenshots' folder next to galaxy2.exe."));
+        v.push_back(action("Copy save from Dolphin", [] {
+            g_confirm = {true, "Copy the save from Dolphin?", "Your current save is backed up first, then replaced by Galaxy 2's save from Dolphin. The game restarts to load it.", [] {
+                bool ok = false; std::string msg = nand_import_dolphin_save(ok);
+                std::fprintf(stderr, "[menu] %s\n", msg.c_str());
+                if (ok) g_restart = true;
+                else g_confirm = {true, "Save not copied", msg, [] {}};
+            }};
+        }, "Uses a save from Dolphin, for example one downloaded and added with Dolphin's Tools > Import Wii Save. Your current save is backed up first.", true));
         v.push_back(action("Restart the game", [] {
             g_confirm = {true, "Restart the game?", "The game closes and opens again. Progress since your last save is lost.", [] { g_restart = true; }};
         }, "Closes the game and starts it again.", true));

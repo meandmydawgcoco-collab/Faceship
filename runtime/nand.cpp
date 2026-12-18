@@ -6,6 +6,7 @@
 // Here every NAND path maps to a file under:
 //   Windows: %LOCALAPPDATA%\Galaxy2Recomp\nand\...      (override: G2_NAND_DIR)
 //   Linux:   ~/.local/share/galaxy2recomp/nand/...
+#include <ctime>
 #include "ppc.h"
 #include "ios.h"
 #include <cstdio>
@@ -220,6 +221,43 @@ struct FileSystem : IosDevice {
     }
 };
 
+// "Copy save from Dolphin" (PC menu): takes Galaxy 2's save from Dolphin's Wii storage (where Dolphin's
+// Tools > Import Wii Save puts a downloaded data.bin), keeping a dated backup of ours. Galaxy 2's
+// save file has the same layout in every region, so a USA, European or Korean/Japanese save works.
+// Returns a message for the menu; ok tells whether anything was copied.
+std::string import_dolphin_save(bool& ok) {
+    ok = false;
+    std::vector<fs::path> roots;
+    if (const char* a = std::getenv("APPDATA")) roots.push_back(fs::path(a) / "Dolphin Emulator");
+    if (const char* u = std::getenv("USERPROFILE")) {
+        roots.push_back(fs::path(u) / "Documents" / "Dolphin Emulator");
+        roots.push_back(fs::path(u) / "OneDrive" / "Documents" / "Dolphin Emulator");
+    }
+    const char* ids[] = {"53423445", "53423450", "5342344a", "5342344b"};   // SB4E (USA), SB4P (Europe), SB4J, SB4K
+    const char* names[] = {"USA", "European", "Japanese", "Korean"};
+    std::error_code ec;
+    for (auto& r : roots)
+        for (int i = 0; i < 4; i++) {
+            fs::path src = r / "Wii" / "title" / "00010000" / ids[i] / "data" / "GameData.bin";
+            if (!fs::exists(src, ec)) continue;
+            fs::path dir = nand_root() / "title" / "00010000" / "53423445" / "data";
+            fs::create_directories(dir, ec);
+            fs::path dst = dir / "GameData.bin";
+            if (fs::exists(dst, ec)) {
+                std::time_t t = std::time(nullptr); char stamp[32];
+                std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", std::localtime(&t));
+                fs::copy_file(dst, dir / ("GameData.backup-" + std::string(stamp) + ".bin"), fs::copy_options::overwrite_existing, ec);
+                if (ec) return "Could not back up your current save, so nothing was changed.";
+            }
+            fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+            if (ec) return "Could not copy the save: " + ec.message();
+            ok = true;
+            std::fprintf(stderr, "[nand] copied the %s save from %s\n", names[i], src.string().c_str());
+            return std::string("Copied the ") + names[i] + " save from Dolphin. Your old save was backed up next to it. Restart the game to load it.";
+        }
+    return "No Galaxy 2 save found in Dolphin. In Dolphin: Tools > Import Wii Save..., pick the save file, then try again.";
+}
+
 struct RegisterNand {
     RegisterNand() {
         write_sysconf();
@@ -236,3 +274,4 @@ struct RegisterNand {
     }
 } s_registerNand;
 }  // namespace
+std::string nand_import_dolphin_save(bool& ok) { return import_dolphin_save(ok); }
