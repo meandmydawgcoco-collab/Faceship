@@ -240,3 +240,7 @@ This repository and `Faceship.zip` contain only this project's own source code, 
 - **SDL3:** windows, controllers and sound, under the zlib licence (downloaded during the build).
 - **Cheat codes:** the two codes tested above were published by GeckoCodes.org. They are not included here.
 - *Super Mario Galaxy 2* and its characters are trademarks of Nintendo. This project is not affiliated with Nintendo, contains none of its game content, and requires a legally owned copy of the game.
+
+## Request a feature
+
+Is there something you'd like to see? [Open an issue](https://github.com/meandmydawgcoco-collab/Faceship/issues/new) and describe it. Feature requests are shared across all of these game ports, and we'll try to add them to every game, not just this one.
