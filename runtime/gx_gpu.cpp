@@ -33,6 +33,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+void vtx_jobs_wait();   // gx_render.cpp: the helper threads finish the vertices they are working out
 static std::string g_desc;   // renderer description for the PC menu
 
 namespace fs = std::filesystem;
@@ -615,6 +616,7 @@ inline uint64_t now_ns() { return kGpuStats ? SDL_GetTicksNS() : 0; }
 void bind_efb_only() { GL(BindFramebuffer)(GL_FRAMEBUFFER, g_efbFbo); GL(Viewport)(0, 0, EFB_W * g_scale, EFB_H * g_scale); }
 
 void flush() {
+    vtx_jobs_wait();
     if (g_pendingIdx.empty()) { g_pending.clear(); return; }
     bind_efb_only();
     GL(UseProgram)(g_prog);
@@ -931,6 +933,10 @@ GpuVtx* gpu_begin_draw(int nv, int ni, uint32_t** idx, uint32_t* base) {
         }
     }
     *base = (uint32_t)g_pending.size();
+    if (g_pending.size() + (size_t)nv > g_pending.capacity()) {   // the batch moves in memory: helpers first
+        vtx_jobs_wait();
+        g_pending.reserve(std::max(g_pending.capacity() * 2, g_pending.size() + (size_t)nv + 65536));
+    }
     g_pending.resize(g_pending.size() + (size_t)nv);
     size_t at = g_pendingIdx.size();
     g_pendingIdx.resize(at + (size_t)ni);

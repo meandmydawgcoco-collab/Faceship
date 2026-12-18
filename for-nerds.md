@@ -324,6 +324,7 @@ A Galaxy frame issues ~23,000 GX draws, many tiny. Consecutive draws with identi
 - The **game thread** produces batches.
 - A **draw thread** owns the GL context and executes them ("dual core", like Dolphin).
 - A **present thread** shows finished pictures with V-Sync independent of the game.
+- **Vertex helper threads** (3 by default, `G2_VTX_THREADS=<n>`, 0 = off) do the per-vertex maths. The game waits for "draw done" every frame, so all of the draw thread's work adds to the frame time; on the Faceship hub that was ~90,000 vertices in ~14,000 tiny draws, about 9 ms of one core. Each draw now becomes a job: its vertex bytes, its vertex-format and transform plans (worked out once per draw, not per vertex) and a copy of the XF state (shared until the game changes it) go to the helpers, which write straight into the draw's place in the batch. A batch waits for its jobs before it goes to OpenGL. `G2_VTX_CHECK=1` works every vertex out the old way too and reports any difference (none: bit-identical). Faceship hub: ~45–55 fps → 60.
 
 The PC menu overlay is composited by the present thread, so it stays responsive while the game is paused.
 
