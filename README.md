@@ -1,5 +1,11 @@
 # Faceship
 
+> [!WARNING]
+> **NEVER run random, untrusted PowerShell scripts from strangers.** Not from issues, comments, Discord or videos.
+> A command like `iex (irm ...)` downloads and runs a program from someone else's site, and can take over your PC.
+> This project never asks you to paste one: the only PowerShell it uses is in its own files and releases.
+> If a comment tells you to run one, don't, and report it.
+
 **Build a native Windows version of *Super Mario Galaxy 2* from your own disc.**
 
 > **Bring your own game.** This repository contains **no game files**: no code, art, sound, text or levels from the game. Faceship turns the disc *you own* into a PC program on *your* PC, and everything it makes from your disc stays there.
